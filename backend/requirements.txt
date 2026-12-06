@@ -12,7 +12,7 @@ groq>=1.7.0
 
 # CPU-only PyTorch
 --extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.7.1+cpu
+torch==2.15.0+cpu
 
 # Semantic Retrieval
 sentence-transformers>=3.0.0
