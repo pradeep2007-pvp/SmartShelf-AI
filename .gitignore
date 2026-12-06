@@ -25,6 +25,7 @@ node_modules/
 dist/
 dist-ssr/
 build/
+.vercel/
 
 # Private SQLite3 databases & FAISS vector indexes
 *.db
