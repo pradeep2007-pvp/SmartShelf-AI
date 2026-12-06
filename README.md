@@ -64,6 +64,7 @@ SmartShelf-AI/
 │   ├── tests/              # Automated Python unittest suites (functional + security)
 │   ├── utils/              # Config, exceptions, logging secret redaction, 5-tier expiry helpers
 │   ├── app.py              # FastAPI app factory & security middleware
+│   ├── main.py             # ASGI entrypoint re-exporting `app` for `gunicorn main:app`
 │   ├── database.py         # WAL SQLite connection manager & schema migrations
 │   ├── gunicorn.conf.py    # Production Gunicorn + UvicornWorker ASGI configuration
 │   ├── Procfile            # Process entrypoint for Render / Railway / PaaS hosts
@@ -156,9 +157,11 @@ Open `http://localhost:5173` in your browser, register an `'owner'` account on `
 ### 3. Production Deployment (Backend on Render/PaaS + Frontend on Vercel)
 
 #### Backend (Gunicorn + `UvicornWorker` + Persistent SQLite3 Disk)
-- Use the provided [render.yaml](render.yaml), [backend/Procfile](backend/Procfile), and [backend/gunicorn.conf.py](backend/gunicorn.conf.py):
+- Use the provided [render.yaml](render.yaml), [backend/Procfile](backend/Procfile), and [backend/gunicorn.conf.py](backend/gunicorn.conf.py), or run Gunicorn directly from `SmartShelf-AI/backend`:
   ```bash
-  gunicorn app:app -c gunicorn.conf.py
+  gunicorn main:app -c gunicorn.conf.py
+  # or directly without gunicorn.conf.py:
+  gunicorn main:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT --workers 1
   ```
 - Mount a **persistent disk** (e.g., `/var/data` in `render.yaml`) so SQLite data survives container restarts/redeploys:
   - `DATABASE_URL=sqlite:////var/data/smartshelf.db`
