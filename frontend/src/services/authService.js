@@ -3,7 +3,12 @@ import {
   validateLoginForm,
   validateRegisterForm,
 } from '../utils/authValidation.js';
-import { API_BASE_URL, apiRequest, IS_API_CONNECTED } from './apiClient.js';
+import {
+  API_BASE_URL,
+  apiRequest,
+  IS_API_CONNECTED,
+  setStoredAccessToken,
+} from './apiClient.js';
 
 const USE_BACKEND_AUTH =
   typeof import.meta !== 'undefined' &&
@@ -113,6 +118,7 @@ export async function logoutUser() {
     await delay(200);
   }
 
+  setStoredAccessToken(null);
   if (typeof window !== 'undefined' && window.sessionStorage) {
     window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
   }
@@ -137,6 +143,7 @@ export async function loginWithEmail({ email, password }) {
       method: 'POST',
       body: JSON.stringify({ email: normalizedEmail, password }),
     });
+    setStoredAccessToken(data.access_token);
     saveSessionPreview(data.user);
     return data;
   }
@@ -265,6 +272,7 @@ export async function registerUser({
         password,
       }),
     });
+    setStoredAccessToken(data.access_token);
     saveSessionPreview(data.user);
     return data;
   }
@@ -308,6 +316,7 @@ export async function registerUser({
  */
 export function resetPreviewAuth() {
   memoryAccounts.clear();
+  setStoredAccessToken(null);
   if (typeof window !== 'undefined' && window.sessionStorage) {
     window.sessionStorage.removeItem(ACCOUNTS_STORAGE_KEY);
     window.sessionStorage.removeItem(SESSION_STORAGE_KEY);

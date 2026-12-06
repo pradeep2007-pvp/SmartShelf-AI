@@ -5,6 +5,28 @@ const rawEnvBaseUrl =
 
 export const API_BASE_URL = rawEnvBaseUrl;
 export const IS_API_CONNECTED = Boolean(API_BASE_URL);
+export const ACCESS_TOKEN_STORAGE_KEY = 'smartshelf_access_token';
+
+/**
+ * Reads the persisted session bearer token (for cross-origin deployments where 3P cookies are blocked).
+ */
+export function getStoredAccessToken() {
+  if (typeof window === 'undefined' || !window.sessionStorage) return '';
+  return window.sessionStorage.getItem(ACCESS_TOKEN_STORAGE_KEY) || '';
+}
+
+/**
+ * Persists or clears the backend access token in sessionStorage.
+ * @param {string | null | undefined} token
+ */
+export function setStoredAccessToken(token) {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  if (token) {
+    window.sessionStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, token);
+  } else {
+    window.sessionStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+  }
+}
 
 /**
  * Extracts a human-readable error message from FastAPI's structured error envelope.
@@ -47,16 +69,18 @@ export async function apiRequest(path, options = {}) {
       ? setTimeout(() => controller.abort(), timeoutMs)
       : null;
 
+  const accessToken = getStoredAccessToken();
   let response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
+      ...fetchOptions,
       credentials: 'include',
       signal: fetchOptions.signal || controller?.signal,
       headers: {
         'Content-Type': 'application/json',
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
         ...(fetchOptions.headers || {}),
       },
-      ...fetchOptions,
     });
   } catch (err) {
     if (err?.name === 'AbortError') {

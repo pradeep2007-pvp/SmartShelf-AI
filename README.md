@@ -65,6 +65,8 @@ SmartShelf-AI/
 │   ├── utils/              # Config, exceptions, logging secret redaction, 5-tier expiry helpers
 │   ├── app.py              # FastAPI app factory & security middleware
 │   ├── database.py         # WAL SQLite connection manager & schema migrations
+│   ├── gunicorn.conf.py    # Production Gunicorn + UvicornWorker ASGI configuration
+│   ├── Procfile            # Process entrypoint for Render / Railway / PaaS hosts
 │   ├── requirements.txt
 │   └── .env.example
 ├── database/
@@ -78,7 +80,10 @@ SmartShelf-AI/
 │   │   ├── components/     # Layout, navigation, route guards, shared UI widgets
 │   │   ├── pages/          # 17 workspace and authentication pages
 │   │   └── services/       # Centralized fetch client (apiClient.js) + domain services
-│   └── package.json
+│   ├── .env.example
+│   ├── package.json
+│   └── vercel.json         # Vercel Vite build + SPA fallback routing rules
+├── render.yaml             # Render Blueprint with persistent /var/data SQLite disk
 └── .gitignore
 ```
 
@@ -137,6 +142,7 @@ Create `SmartShelf-AI/frontend/.env`:
 
 ```env
 VITE_API_BASE_URL=http://127.0.0.1:8000
+VITE_ENABLE_BACKEND_AUTH=true
 ```
 
 Run the Vite development server:
@@ -147,14 +153,35 @@ npm run dev
 
 Open `http://localhost:5173` in your browser, register an `'owner'` account on `/register`, and begin adding products, batches, POS sales, or launching the coordinated pipeline on `/agent`.
 
-### 3. Production Build
+### 3. Production Deployment (Backend on Render/PaaS + Frontend on Vercel)
 
-```powershell
-cd SmartShelf-AI/frontend
-npm run build
-```
+#### Backend (Gunicorn + `UvicornWorker` + Persistent SQLite3 Disk)
+- Use the provided [render.yaml](render.yaml), [backend/Procfile](backend/Procfile), and [backend/gunicorn.conf.py](backend/gunicorn.conf.py):
+  ```bash
+  gunicorn app:app -c gunicorn.conf.py
+  ```
+- Mount a **persistent disk** (e.g., `/var/data` in `render.yaml`) so SQLite data survives container restarts/redeploys:
+  - `DATABASE_URL=sqlite:////var/data/smartshelf.db`
+  - `SEMANTIC_INDEX_PATH=/var/data/semantic.faiss`
+- Set required production environment variables in your hosting dashboard (never commit `.env`):
+  - `ENVIRONMENT=production`, `DEBUG=false`, `REQUIRE_AUTH=true`
+  - `AUTH_SECRET_KEY=<random-32+-byte-secret>`
+  - `GROQ_API_KEY=<your-groq-api-key>`
+  - `CORS_ORIGINS=https://your-vercel-app.vercel.app` (exact origin, no wildcard `*`)
+  - Keep `WEB_CONCURRENCY=1` when using SQLite3 so `AlertSchedulerService`, login throttling, and WAL writes remain single-process safe.
+- Verify backend connectivity via `GET https://<your-backend-host>/health` and `GET https://<your-backend-host>/docs`.
 
-Deploy `frontend/dist/` behind Nginx/Caddy over HTTPS and run Uvicorn with `ENVIRONMENT=production`, `DEBUG=false`, `REQUIRE_AUTH=true`, a stable `AUTH_SECRET_KEY`, and your production origin in `CORS_ORIGINS`.
+#### Frontend (React + Vite on Vercel)
+- Build locally first to verify static output:
+  ```powershell
+  cd SmartShelf-AI/frontend
+  npm run build
+  ```
+- Import the `frontend/` root directory into **Vercel** (uses [frontend/vercel.json](frontend/vercel.json) SPA rewrite rules so direct route refreshes like `/products` or `/agent` resolve cleanly).
+- Configure Vercel environment variables:
+  - `VITE_API_BASE_URL=https://<your-backend-host>`
+  - `VITE_ENABLE_BACKEND_AUTH=true`
+- Update `CORS_ORIGINS` on the backend to include your exact Vercel HTTPS URL, then verify `/register`, `/login`, `/api/auth/me`, and `/agent` end-to-end.
 
 ---
 
