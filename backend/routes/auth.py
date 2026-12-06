@@ -9,6 +9,17 @@ from utils.config import get_settings
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
 
+def _set_auth_cookie(response: Response, token: str) -> None:
+    is_prod = get_settings().environment.lower() == "production"
+    response.set_cookie(
+        key=auth_service.SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=is_prod,
+        samesite="none" if is_prod else "lax",
+    )
+
+
 @router.post(
     "/register",
     status_code=status.HTTP_201_CREATED,
@@ -21,14 +32,7 @@ def register(payload: UserRegisterRequest, response: Response):
         password=payload.password,
         role=payload.role,
     )
-    settings = get_settings()
-    response.set_cookie(
-        key=auth_service.SESSION_COOKIE_NAME,
-        value=result["access_token"],
-        httponly=True,
-        secure=settings.environment.lower() == "production",
-        samesite="lax",
-    )
+    _set_auth_cookie(response, result["access_token"])
     return result
 
 
@@ -42,14 +46,7 @@ def login(payload: UserLoginRequest, response: Response):
         email=payload.email,
         password=payload.password,
     )
-    settings = get_settings()
-    response.set_cookie(
-        key=auth_service.SESSION_COOKIE_NAME,
-        value=result["access_token"],
-        httponly=True,
-        secure=settings.environment.lower() == "production",
-        samesite="lax",
-    )
+    _set_auth_cookie(response, result["access_token"])
     return result
 
 
@@ -59,7 +56,13 @@ def login(payload: UserLoginRequest, response: Response):
     summary="Clear authentication session cookie",
 )
 def logout(response: Response):
-    response.delete_cookie(key=auth_service.SESSION_COOKIE_NAME)
+    is_prod = get_settings().environment.lower() == "production"
+    response.delete_cookie(
+        key=auth_service.SESSION_COOKIE_NAME,
+        httponly=True,
+        secure=is_prod,
+        samesite="none" if is_prod else "lax",
+    )
     return {"message": "Logged out successfully."}
 
 

@@ -25,11 +25,15 @@ def get_sqlite_db_path() -> Path:
 
 
 def create_sqlite_connection() -> sqlite3.Connection:
-    """Opens a SQLite3 connection with row factory and foreign key enforcement."""
+    """Opens a SQLite3 connection with row factory, WAL journaling, and foreign key enforcement."""
     db_path = get_sqlite_db_path()
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    if str(db_path) != ":memory:":
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
     return conn
 
 
