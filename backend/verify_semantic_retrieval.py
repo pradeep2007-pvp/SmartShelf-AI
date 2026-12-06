@@ -13,9 +13,10 @@ def run_semantic_retrieval_verification() -> None:
     db_file = tmp_dir / "test_semantic.db"
     faiss_file = tmp_dir / "test_semantic.faiss"
 
-    # Point backend SQLite & FAISS index at isolated temporary files
+    # Point backend SQLite & ChromaDB store at isolated temporary directory
     os.environ["DATABASE_URL"] = f"sqlite:///{db_file.as_posix()}"
     os.environ["SEMANTIC_INDEX_PATH"] = str(faiss_file)
+    os.environ["SEMANTIC_VECTOR_BACKEND"] = "chromadb"
     os.environ["SEMANTIC_RETRIEVAL_ENABLED"] = "true"
     os.environ["ALERT_SCHEDULER_ENABLED"] = "false"
 
@@ -154,11 +155,67 @@ def run_semantic_retrieval_verification() -> None:
         )
         assert rec.status_code == 201, rec.text
 
-        # 3. Verify FAISS sync & semantic search across all 4 source categories
+        # Record a POS sale so Sales transactions are also indexed & retrievable semantically
+        sale_res = client.post(
+            "/api/sales",
+            json={
+                "invoice_number": "INV-SEM-101",
+                "notes": "Morning breakfast rush customer bought plant milk with citrus juice",
+                "items": [
+                    {"product_id": prod_almond["id"], "quantity": 2, "unit_price": 4.50},
+                ],
+            },
+        )
+        assert sale_res.status_code == 201, sale_res.text
+
+        # 3. Verify ChromaDB sync & semantic search across all 5 source categories
         sync_res = client.post("/api/semantic/sync", json={"force_rebuild": False})
         assert sync_res.status_code == 200, sync_res.text
         sync_body = sync_res.json()
-        assert sync_body["total_indexed_vectors"] == 6, sync_body  # 3 products + 1 daily summary + 1 campaign + 1 rec
+        assert sync_body["backend"] == "chromadb", sync_body
+        assert sync_body["total_indexed_vectors"] == 7, sync_body  # 3 products + 1 sale + 1 insight + 1 campaign + 1 rec
+
+        # Similar products lookup (must exclude the target product itself)
+        sim_res = client.get(
+            f"/api/semantic/similar-products/{prod_almond['id']}",
+            params={"top_k": 3, "min_score": 0.01},
+        )
+        assert sim_res.status_code == 200, sim_res.text
+        sim_body = sim_res.json()
+        sim_ids = [item["source_id"] for item in sim_body["similar_products"]]
+        assert sim_ids and prod_almond["id"] not in sim_ids, sim_body
+        assert prod_juice["id"] in sim_ids, sim_body
+
+        # Relevant sales information retrieval
+        sales_search = client.post(
+            "/api/semantic/search",
+            json={
+                "query": "breakfast morning plant milk sale invoice",
+                "top_k": 3,
+                "source_types": ["sales"],
+                "min_score": 0.05,
+            },
+        )
+        assert sales_search.status_code == 200, sales_search.text
+        sales_hits = sales_search.json()["results"]
+        assert sales_hits and sales_hits[0]["source_table"] == "Sales", sales_hits
+        assert sales_hits[0]["record"]["invoice_number"] == "INV-SEM-101"
+
+        # AI-powered product recommendations grounded in ChromaDB products + sales
+        ai_rec_res = client.post(
+            "/api/semantic/recommend",
+            json={
+                "query": "chilled morning beverages selling fast",
+                "top_k": 3,
+                "min_score": 0.05,
+                "include_ai": True,
+            },
+        )
+        assert ai_rec_res.status_code == 200, ai_rec_res.text
+        ai_rec_body = ai_rec_res.json()
+        assert ai_rec_body["backend"] == "chromadb", ai_rec_body
+        assert ai_rec_body["recommendations"], ai_rec_body
+        assert ai_rec_body["retrieved_sales"], ai_rec_body
 
         # Semantic product description search (no keyword overlap required: "dairy-free nut drink for latte")
         prod_search = client.post(
@@ -174,7 +231,7 @@ def run_semantic_retrieval_verification() -> None:
         prod_hits = prod_search.json()["results"]
         assert prod_hits and prod_hits[0]["source_id"] == prod_almond["id"], prod_hits
         assert prod_hits[0]["source_table"] == "Products"
-        assert prod_hits[0]["record"]["sellable_stock"] == 18
+        assert prod_hits[0]["record"]["sellable_stock"] == 16  # 18 minus 2 sold in INV-SEM-101!
 
         # Retrieve past inventory insights semantically
         insight_search = client.post(
@@ -254,13 +311,13 @@ def run_semantic_retrieval_verification() -> None:
         assert upd_hits and upd_hits[0]["source_id"] == prod_juice["id"], upd_hits
         assert upd_hits[0]["record"]["selling_price"] == 6.50
 
-        # Delete salmon product -> vector removed from FAISS and Semantic_Vector_Links
+        # Delete salmon product -> vector removed from ChromaDB and Semantic_Vector_Links
         del_res = client.delete(f"/api/products/{prod_salmon['id']}")
         assert del_res.status_code == 200, del_res.text
 
         status_after_del = client.get("/api/semantic/status").json()
-        assert status_after_del["faiss_vector_count"] == 5, status_after_del
-        assert status_after_del["sqlite_link_count"] == 5, status_after_del
+        assert status_after_del["vector_count"] == 6, status_after_del
+        assert status_after_del["sqlite_link_count"] == 6, status_after_del
 
         salmon_search = client.post(
             "/api/semantic/search",
@@ -328,12 +385,17 @@ def run_semantic_retrieval_verification() -> None:
             {
                 "embedding_dim": int(vecs.shape[1]),
                 "backend": status_after_del["backend"],
-                "vectors_after_delete": status_after_del["faiss_vector_count"],
+                "vectors_after_delete": status_after_del["vector_count"],
+                "similar_products_count": len(sim_body["similar_products"]),
+                "sales_hits": len(sales_hits),
+                "ai_recommendations_count": len(ai_rec_body["recommendations"]),
+                "ai_recommend_source": ai_rec_body["explanation_source"],
                 "rag_context_count": len(rag_body["retrieved_context"]),
                 "rag_source": rag_body["explanation_source"],
                 "chat_semantic_hits": len(chat_body["retrieved_context"]),
             },
         )
+    semantic_service.reset_client_cache()
 
 
 if __name__ == "__main__":

@@ -188,7 +188,13 @@ def record_sale(payload: SaleCreate) -> dict[str, Any]:
                 ),
             )
 
-        return _fetch_sale_with_items(conn, sale_id)
+        result = _fetch_sale_with_items(conn, sale_id)
+
+    if result and result.get("id"):
+        from services.semantic_service import semantic_service
+
+        semantic_service.safe_sync_record("Sales", int(result["id"]))
+    return result
 
 
 def list_sales(

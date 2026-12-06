@@ -20,10 +20,13 @@ logger = get_groq_logger()
 
 SOURCE_TYPE_TO_TABLE: dict[str, str] = {
     "products": "Products",
+    "sales": "Sales",
     "inventory_insights": "Daily_Inventory_Summaries",
     "marketing_strategies": "Marketing_Campaigns",
     "recommendations": "AI_Recommendations",
 }
+
+CHROMA_COLLECTION_NAME = "smartshelf_knowledge"
 
 TABLE_TO_SOURCE_TYPE: dict[str, str] = {
     table: source_type for source_type, table in SOURCE_TYPE_TO_TABLE.items()
@@ -139,6 +142,36 @@ def _format_recommendation_doc(row: dict[str, Any], model_name: str) -> Canonica
     )
 
 
+def _format_sale_doc(
+    row: dict[str, Any],
+    items: list[dict[str, Any]],
+    model_name: str,
+) -> CanonicalDocument:
+    item_descriptions = [
+        (
+            f"{int(it['quantity'])}x {it['product_name']} "
+            f"[{it.get('product_category') or 'General'}] @ ${float(it['unit_price']):.2f}"
+            + (f" ({it['product_description'].strip()})" if (it.get("product_description") or "").strip() else "")
+            + (f" batch {it['batch_number']}" if it.get("batch_number") else "")
+        )
+        for it in items
+    ]
+    items_text = "; ".join(item_descriptions) if item_descriptions else "No line items"
+    notes = (row.get("notes") or "").strip()
+    text = (
+        f"Sales Invoice {row['invoice_number']} on {row['sold_at']}. "
+        f"Revenue ${float(row['total_amount']):.2f}, cost ${float(row.get('total_cost') or 0):.2f}. "
+        f"Purchased items: {items_text}."
+        + (f" Notes: {notes}" if notes else "")
+    )
+    return CanonicalDocument(
+        source_table="Sales",
+        source_id=int(row["id"]),
+        text=text,
+        content_hash=_compute_hash(text, model_name),
+    )
+
+
 class SemanticRetrievalService:
     """
     Manages Hugging Face sentence-transformer embeddings + persistent FAISS vector index.
@@ -156,6 +189,12 @@ class SemanticRetrievalService:
         self._encoder_model_name: str | None = None
         self._dimension: int | None = None
         self._local_cache_missing_models: set[str] = set()
+        self._chroma_client: Any | None = None
+        self._chroma_path: str | None = None
+
+    def _resolve_backend(self) -> str:
+        raw = get_settings().semantic_vector_backend.strip().lower()
+        return "faiss" if raw == "faiss" else "chromadb"
 
     def _get_index_path(self) -> Path:
         settings = get_settings()
@@ -165,6 +204,73 @@ class SemanticRetrievalService:
             return path
         db_path = get_sqlite_db_path()
         return db_path.with_suffix(".faiss")
+
+    def _get_chroma_dir(self) -> Path:
+        settings = get_settings()
+        raw = settings.semantic_index_path.strip()
+        if raw:
+            p = Path(raw)
+            chroma_dir = p.with_name(f"{p.stem}_chroma") if p.suffix.lower() == ".faiss" else p
+        else:
+            db_path = get_sqlite_db_path()
+            chroma_dir = db_path.with_name(f"{db_path.stem}_chroma")
+        chroma_dir.mkdir(parents=True, exist_ok=True)
+        return chroma_dir
+
+    def _import_chromadb(self) -> tuple[Any, Any]:
+        try:
+            import chromadb  # type: ignore import-not-found
+            from chromadb.config import Settings as ChromaSettings  # type: ignore import-not-found
+
+            return chromadb, ChromaSettings
+        except ImportError as exc:
+            raise AppException(
+                message="ChromaDB is not installed in the backend environment. Install chromadb.",
+                status_code=503,
+                code="CHROMADB_NOT_INSTALLED",
+            ) from exc
+
+    def _get_chroma_collection(self, *, reset: bool = False) -> tuple[Any, Path]:
+        chromadb, ChromaSettings = self._import_chromadb()
+        chroma_dir = self._get_chroma_dir()
+        resolved = str(chroma_dir.resolve())
+
+        if self._chroma_client is None or self._chroma_path != resolved:
+            try:
+                from chromadb.api.client import SharedSystemClient  # type: ignore import-not-found
+
+                SharedSystemClient.clear_system_cache()
+            except Exception:
+                pass
+            self._chroma_client = chromadb.PersistentClient(
+                path=resolved,
+                settings=ChromaSettings(anonymized_telemetry=False),
+            )
+            self._chroma_path = resolved
+
+        if reset:
+            try:
+                self._chroma_client.delete_collection(name=CHROMA_COLLECTION_NAME)
+            except Exception:
+                pass
+
+        collection = self._chroma_client.get_or_create_collection(
+            name=CHROMA_COLLECTION_NAME,
+            metadata={"hnsw:space": "cosine"},
+        )
+        return collection, chroma_dir
+
+    def reset_client_cache(self) -> None:
+        """Releases cached ChromaDB client handles (helpful before test temp directory cleanup)."""
+        with self._lock:
+            self._chroma_client = None
+            self._chroma_path = None
+            try:
+                from chromadb.api.client import SharedSystemClient  # type: ignore import-not-found
+
+                SharedSystemClient.clear_system_cache()
+            except Exception:
+                pass
 
     def _require_enabled(self) -> None:
         if not get_settings().semantic_retrieval_enabled:
@@ -310,6 +416,42 @@ class SemanticRetrievalService:
         tmp_path.replace(index_path)
 
     def _ensure_links_table(self, conn: sqlite3.Connection) -> None:
+        existing = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'Semantic_Vector_Links';"
+        ).fetchone()
+        if existing and existing["sql"] and "'Sales'" not in existing["sql"]:
+            conn.execute("ALTER TABLE Semantic_Vector_Links RENAME TO _Semantic_Vector_Links_old;")
+            conn.execute(
+                """
+                CREATE TABLE Semantic_Vector_Links (
+                    vector_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_table TEXT NOT NULL CHECK (
+                        source_table IN (
+                            'Products',
+                            'Sales',
+                            'Daily_Inventory_Summaries',
+                            'Marketing_Campaigns',
+                            'AI_Recommendations'
+                        )
+                    ),
+                    source_id INTEGER NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    embedding_model TEXT NOT NULL,
+                    indexed_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    UNIQUE (source_table, source_id)
+                );
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO Semantic_Vector_Links (vector_id, source_table, source_id, content_hash, embedding_model, indexed_at)
+                SELECT vector_id, source_table, source_id, content_hash, embedding_model, indexed_at
+                FROM _Semantic_Vector_Links_old;
+                """
+            )
+            conn.execute("DROP TABLE _Semantic_Vector_Links_old;")
+            return
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS Semantic_Vector_Links (
@@ -317,6 +459,7 @@ class SemanticRetrievalService:
                 source_table TEXT NOT NULL CHECK (
                     source_table IN (
                         'Products',
+                        'Sales',
                         'Daily_Inventory_Summaries',
                         'Marketing_Campaigns',
                         'AI_Recommendations'
@@ -330,6 +473,37 @@ class SemanticRetrievalService:
             );
             """
         )
+
+    def _fetch_sale_items_map(
+        self, conn: sqlite3.Connection, sale_ids: list[int] | None = None
+    ) -> dict[int, list[dict[str, Any]]]:
+        if sale_ids is not None and not sale_ids:
+            return {}
+        where_clause = ""
+        params: tuple[Any, ...] = ()
+        if sale_ids is not None:
+            placeholders = ",".join("?" for _ in sale_ids)
+            where_clause = f"WHERE si.sale_id IN ({placeholders})"
+            params = tuple(sale_ids)
+
+        rows = conn.execute(
+            f"""
+            SELECT si.*, p.name AS product_name, p.sku AS product_sku,
+                   p.category AS product_category, p.description AS product_description,
+                   b.batch_number AS batch_number, b.expiry_date AS batch_expiry_date
+            FROM Sale_Items si
+            JOIN Products p ON p.id = si.product_id
+            LEFT JOIN Batches b ON b.id = si.batch_id
+            {where_clause}
+            ORDER BY si.id ASC;
+            """,
+            params,
+        ).fetchall()
+        grouped: dict[int, list[dict[str, Any]]] = {}
+        for r in rows:
+            item = dict(r)
+            grouped.setdefault(int(item["sale_id"]), []).append(item)
+        return grouped
 
     def _fetch_all_source_documents(
         self, conn: sqlite3.Connection, model_name: str
@@ -346,6 +520,18 @@ class SemanticRetrievalService:
         ).fetchall()
         for r in product_rows:
             docs.append(_format_product_doc(dict(r), model_name))
+
+        sale_rows = conn.execute("SELECT * FROM Sales ORDER BY id ASC;").fetchall()
+        sale_items_map = self._fetch_sale_items_map(conn)
+        for r in sale_rows:
+            sale_dict = dict(r)
+            docs.append(
+                _format_sale_doc(
+                    sale_dict,
+                    sale_items_map.get(int(sale_dict["id"]), []),
+                    model_name,
+                )
+            )
 
         insight_rows = conn.execute(
             "SELECT * FROM Daily_Inventory_Summaries ORDER BY id ASC;"
@@ -401,6 +587,31 @@ class SemanticRetrievalService:
                 (source_id,),
             ).fetchone()
             return _format_product_doc(dict(row), model_name) if row else None
+
+        if source_table == "Sales":
+            row = conn.execute("SELECT * FROM Sales WHERE id = ?;", (source_id,)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            items = self._fetch_sale_items_map(conn, [source_id]).get(source_id, [])
+            item["items"] = items
+            lines_desc = ", ".join(
+                f"{int(it['quantity'])}x {it['product_name']} (@ ${float(it['unit_price']):.2f})"
+                for it in items
+            ) or "No items"
+            return {
+                "vector_id": vector_id,
+                "score": round(score, 4),
+                "source_type": source_type,
+                "source_table": source_table,
+                "source_id": source_id,
+                "title": f"Sale {item['invoice_number']} (${float(item['total_amount']):.2f})",
+                "summary": (
+                    f"Sold at {item['sold_at']} · Items: {lines_desc}"
+                    + (f" · Notes: {item['notes']}" if item.get("notes") else "")
+                ),
+                "record": item,
+            }
 
         if source_table == "Daily_Inventory_Summaries":
             row = conn.execute(
@@ -512,34 +723,63 @@ class SemanticRetrievalService:
 
                     to_upsert.append((doc, vec_id))
 
-            # Build / update FAISS outside open SQLite lock while holding self._lock
-            if force_rebuild:
-                dim = self._get_dimension() if not to_upsert else None
+            backend = self._resolve_backend()
+            if backend == "chromadb":
+                collection, _ = self._get_chroma_collection(reset=force_rebuild)
+                if not force_rebuild and removed_ids:
+                    remove_doc_ids = [
+                        f"{key[0]}:{key[1]}"
+                        for key, link in existing_links.items()
+                        if int(link["vector_id"]) in set(removed_ids)
+                    ]
+                    if remove_doc_ids:
+                        collection.delete(ids=remove_doc_ids)
                 if to_upsert:
                     vectors = self.embed_texts([d.text for d, _ in to_upsert])
-                    ids_arr = np.array([vid for _, vid in to_upsert], dtype=np.int64)
-                    index = self._create_empty_index(int(vectors.shape[1]))
-                    index.add_with_ids(vectors, ids_arr)
-                else:
-                    index = self._create_empty_index(dim or 384)
-                self._save_index(index)
+                    collection.upsert(
+                        ids=[f"{d.source_table}:{d.source_id}" for d, _ in to_upsert],
+                        embeddings=[vec.tolist() for vec in vectors],
+                        documents=[d.text for d, _ in to_upsert],
+                        metadatas=[
+                            {
+                                "vector_id": int(vid),
+                                "source_table": d.source_table,
+                                "source_id": int(d.source_id),
+                                "source_type": TABLE_TO_SOURCE_TYPE.get(d.source_table, d.source_table),
+                            }
+                            for d, vid in to_upsert
+                        ],
+                    )
+                total_indexed = int(collection.count())
             else:
-                index = self._load_or_create_index()
-                if removed_ids:
-                    id_selector = np.array(sorted(set(removed_ids)), dtype=np.int64)
-                    index.remove_ids(id_selector)
-                if to_upsert:
-                    vectors = self.embed_texts([d.text for d, _ in to_upsert])
-                    ids_arr = np.array([vid for _, vid in to_upsert], dtype=np.int64)
-                    index.add_with_ids(vectors, ids_arr)
-                self._save_index(index)
+                if force_rebuild:
+                    dim = self._get_dimension() if not to_upsert else None
+                    if to_upsert:
+                        vectors = self.embed_texts([d.text for d, _ in to_upsert])
+                        ids_arr = np.array([vid for _, vid in to_upsert], dtype=np.int64)
+                        index = self._create_empty_index(int(vectors.shape[1]))
+                        index.add_with_ids(vectors, ids_arr)
+                    else:
+                        index = self._create_empty_index(dim or 384)
+                    self._save_index(index)
+                else:
+                    index = self._load_or_create_index()
+                    if removed_ids:
+                        id_selector = np.array(sorted(set(removed_ids)), dtype=np.int64)
+                        index.remove_ids(id_selector)
+                    if to_upsert:
+                        vectors = self.embed_texts([d.text for d, _ in to_upsert])
+                        ids_arr = np.array([vid for _, vid in to_upsert], dtype=np.int64)
+                        index.add_with_ids(vectors, ids_arr)
+                    self._save_index(index)
+                total_indexed = int(index.ntotal)
 
             return {
                 "status": "synced",
-                "backend": "faiss",
+                "backend": backend,
                 "embedding_model": model_name,
                 "force_rebuild": force_rebuild,
-                "total_indexed_vectors": int(index.ntotal),
+                "total_indexed_vectors": total_indexed,
                 "added": added_count,
                 "updated": updated_count,
                 "removed": len(set(removed_ids)) - updated_count if not force_rebuild else 0,
@@ -571,13 +811,15 @@ class SemanticRetrievalService:
             if doc is not None and existing and existing["content_hash"] == doc.content_hash and existing["embedding_model"] == model_name:
                 return {"action": "unchanged", "vector_id": int(existing["vector_id"])}
 
+            backend = self._resolve_backend()
             # Generate embedding BEFORE mutating Semantic_Vector_Links so offline failures never orphan link rows
             vec = (
                 self.embed_texts([doc.text], allow_download=allow_download)
                 if doc is not None
                 else None
             )
-            index = self._load_or_create_index(allow_download=allow_download)
+            index = self._load_or_create_index(allow_download=allow_download) if backend == "faiss" else None
+            collection = self._get_chroma_collection()[0] if backend == "chromadb" else None
 
             with db_transaction() as conn:
                 self._ensure_links_table(conn)
@@ -617,22 +859,48 @@ class SemanticRetrievalService:
                     remove_id = None
                     action = "added"
 
-            if remove_id is not None:
-                index.remove_ids(np.array([remove_id], dtype=np.int64))
-            if vec is not None and vec_id_to_add is not None:
-                index.add_with_ids(vec, np.array([vec_id_to_add], dtype=np.int64))
-            self._save_index(index)
+            if backend == "chromadb":
+                assert collection is not None
+                chroma_id = f"{source_table}:{source_id}"
+                if doc is None:
+                    collection.delete(ids=[chroma_id])
+                elif vec is not None and vec_id_to_add is not None:
+                    collection.upsert(
+                        ids=[chroma_id],
+                        embeddings=[vec[0].tolist()],
+                        documents=[doc.text],
+                        metadatas=[
+                            {
+                                "vector_id": int(vec_id_to_add),
+                                "source_table": source_table,
+                                "source_id": int(source_id),
+                                "source_type": TABLE_TO_SOURCE_TYPE.get(source_table, source_table),
+                            }
+                        ],
+                    )
+                total_vectors = int(collection.count())
+            else:
+                assert index is not None
+                if remove_id is not None:
+                    index.remove_ids(np.array([remove_id], dtype=np.int64))
+                if vec is not None and vec_id_to_add is not None:
+                    index.add_with_ids(vec, np.array([vec_id_to_add], dtype=np.int64))
+                self._save_index(index)
+                total_vectors = int(index.ntotal)
+
             return {
                 "action": action,
+                "backend": backend,
                 "source_table": source_table,
                 "source_id": source_id,
                 "vector_id": vec_id_to_add if doc is not None else remove_id,
-                "total_indexed_vectors": int(index.ntotal),
+                "total_indexed_vectors": total_vectors,
             }
 
     def remove_source_record(self, source_table: str, source_id: int) -> dict[str, Any]:
-        """Removes a deleted SQLite record's vector from FAISS and cleans its link row."""
+        """Removes a deleted SQLite record's vector from ChromaDB/FAISS and cleans its link row."""
         self._require_enabled()
+        backend = self._resolve_backend()
         with self._lock:
             with db_transaction() as conn:
                 self._ensure_links_table(conn)
@@ -648,17 +916,23 @@ class SemanticRetrievalService:
                     (vec_id,),
                 )
 
-            index_path = self._get_index_path()
-            if index_path.exists():
-                index = self._load_or_create_index(allow_download=False)
-                index.remove_ids(np.array([vec_id], dtype=np.int64))
-                self._save_index(index)
-                total_vectors = int(index.ntotal)
+            if backend == "chromadb":
+                collection, _ = self._get_chroma_collection()
+                collection.delete(ids=[f"{source_table}:{source_id}"])
+                total_vectors = int(collection.count())
             else:
-                total_vectors = 0
+                index_path = self._get_index_path()
+                if index_path.exists():
+                    index = self._load_or_create_index(allow_download=False)
+                    index.remove_ids(np.array([vec_id], dtype=np.int64))
+                    self._save_index(index)
+                    total_vectors = int(index.ntotal)
+                else:
+                    total_vectors = 0
             return {
                 "action": "removed",
                 "removed": True,
+                "backend": backend,
                 "vector_id": vec_id,
                 "total_indexed_vectors": total_vectors,
             }
@@ -736,6 +1010,31 @@ class SemanticRetrievalService:
                     f"{item['category']} · {item['aisle']} · "
                     f"Sellable: {int(item['sellable_stock'])} · Price: ${float(item['selling_price']):.2f}"
                     + (f" · {item['description']}" if item.get("description") else "")
+                ),
+                "record": item,
+            }
+
+        if source_table == "Sales":
+            row = conn.execute("SELECT * FROM Sales WHERE id = ?;", (source_id,)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            items = self._fetch_sale_items_map(conn, [source_id]).get(source_id, [])
+            item["items"] = items
+            lines_desc = ", ".join(
+                f"{int(it['quantity'])}x {it['product_name']} (@ ${float(it['unit_price']):.2f})"
+                for it in items
+            ) or "No items"
+            return {
+                "vector_id": vector_id,
+                "score": round(score, 4),
+                "source_type": source_type,
+                "source_table": source_table,
+                "source_id": source_id,
+                "title": f"Sale {item['invoice_number']} (${float(item['total_amount']):.2f})",
+                "summary": (
+                    f"Sold at {item['sold_at']} · Items: {lines_desc}"
+                    + (f" · Notes: {item['notes']}" if item.get("notes") else "")
                 ),
                 "record": item,
             }
@@ -831,18 +1130,21 @@ class SemanticRetrievalService:
         source_types: list[str] | None = None,
         min_score: float = 0.12,
         auto_sync: bool = True,
+        query_vec_override: np.ndarray | None = None,
+        exclude_source: tuple[str, int] | None = None,
     ) -> dict[str, Any]:
         """
-        Embeds the query, retrieves matching vectors from FAISS,
+        Embeds the query, retrieves matching vectors from ChromaDB or FAISS,
         and hydrates authoritative records directly from SQLite3.
         """
         self._require_enabled()
+        backend = self._resolve_backend()
         cleaned = query.strip()
-        if not cleaned:
+        if not cleaned and query_vec_override is None:
             return {
                 "query": query,
                 "embedding_model": get_settings().embedding_model_name,
-                "backend": "faiss",
+                "backend": backend,
                 "total_vectors": 0,
                 "results": [],
             }
@@ -856,32 +1158,81 @@ class SemanticRetrievalService:
             else set(SUPPORTED_TABLES)
         )
 
+        candidates_by_key: list[tuple[str, int, int, float]] = []
+        candidates_by_vec_id: list[tuple[int, float]] = []
+
         with self._lock:
-            index = self._load_or_create_index()
-            total_vectors = int(index.ntotal)
-            if total_vectors == 0:
-                return {
-                    "query": cleaned,
-                    "embedding_model": get_settings().embedding_model_name,
-                    "backend": "faiss",
-                    "total_vectors": 0,
-                    "results": [],
-                }
+            query_vec = (
+                query_vec_override
+                if query_vec_override is not None
+                else self.embed_texts([cleaned])
+            )
+            if backend == "chromadb":
+                collection, _ = self._get_chroma_collection()
+                total_vectors = int(collection.count())
+                if total_vectors == 0:
+                    return {
+                        "query": cleaned,
+                        "embedding_model": get_settings().embedding_model_name,
+                        "backend": backend,
+                        "total_vectors": 0,
+                        "results": [],
+                    }
+                search_k = min(total_vectors, max(top_k * 4, top_k + 2))
+                where_filter: dict[str, Any] | None = None
+                if allowed_tables and len(allowed_tables) < len(SUPPORTED_TABLES):
+                    table_list = sorted(allowed_tables)
+                    where_filter = (
+                        {"source_table": table_list[0]}
+                        if len(table_list) == 1
+                        else {"source_table": {"$in": table_list}}
+                    )
+                res = collection.query(
+                    query_embeddings=[query_vec[0].tolist()],
+                    n_results=search_k,
+                    where=where_filter,
+                    include=["distances", "metadatas"],
+                )
+                metas = (res.get("metadatas") or [[]])[0]
+                dists = (res.get("distances") or [[]])[0]
+                for meta, dist in zip(metas, dists):
+                    if not meta:
+                        continue
+                    score = max(-1.0, min(1.0, 1.0 - float(dist)))
+                    if score < min_score:
+                        continue
+                    candidates_by_key.append(
+                        (
+                            str(meta["source_table"]),
+                            int(meta["source_id"]),
+                            int(meta.get("vector_id", 0)),
+                            score,
+                        )
+                    )
+            else:
+                index = self._load_or_create_index()
+                total_vectors = int(index.ntotal)
+                if total_vectors == 0:
+                    return {
+                        "query": cleaned,
+                        "embedding_model": get_settings().embedding_model_name,
+                        "backend": backend,
+                        "total_vectors": 0,
+                        "results": [],
+                    }
+                search_k = min(total_vectors, max(top_k * 4, top_k + 2))
+                scores, vector_ids = index.search(query_vec, search_k)
+                candidates_by_vec_id = [
+                    (int(vid), float(sc))
+                    for vid, sc in zip(vector_ids[0], scores[0])
+                    if int(vid) > 0 and float(sc) >= min_score
+                ]
 
-            query_vec = self.embed_texts([cleaned])
-            search_k = min(total_vectors, max(top_k * 4, top_k))
-            scores, vector_ids = index.search(query_vec, search_k)
-
-        candidates = [
-            (int(vid), float(sc))
-            for vid, sc in zip(vector_ids[0], scores[0])
-            if int(vid) > 0 and float(sc) >= min_score
-        ]
-        if not candidates:
+        if not candidates_by_key and not candidates_by_vec_id:
             return {
                 "query": cleaned,
                 "embedding_model": get_settings().embedding_model_name,
-                "backend": "faiss",
+                "backend": backend,
                 "total_vectors": total_vectors,
                 "results": [],
             }
@@ -892,30 +1243,36 @@ class SemanticRetrievalService:
 
         with db_transaction() as conn:
             self._ensure_links_table(conn)
-            vec_id_list = [vid for vid, _ in candidates]
-            placeholders = ",".join("?" for _ in vec_id_list)
-            link_rows = conn.execute(
-                f"SELECT * FROM Semantic_Vector_Links WHERE vector_id IN ({placeholders});",
-                tuple(vec_id_list),
-            ).fetchall()
-            link_by_vec = {int(r["vector_id"]): dict(r) for r in link_rows}
+            if backend == "faiss":
+                vec_id_list = [vid for vid, _ in candidates_by_vec_id]
+                placeholders = ",".join("?" for _ in vec_id_list)
+                link_rows = conn.execute(
+                    f"SELECT * FROM Semantic_Vector_Links WHERE vector_id IN ({placeholders});",
+                    tuple(vec_id_list),
+                ).fetchall()
+                link_by_vec = {int(r["vector_id"]): dict(r) for r in link_rows}
+                for vec_id, sc in candidates_by_vec_id:
+                    link = link_by_vec.get(vec_id)
+                    if link and link["source_table"] in allowed_tables:
+                        candidates_by_key.append(
+                            (link["source_table"], int(link["source_id"]), vec_id, sc)
+                        )
 
-            for vec_id, sc in candidates:
-                link = link_by_vec.get(vec_id)
-                if not link:
+            for source_table, source_id, vec_id, sc in candidates_by_key:
+                if source_table not in allowed_tables:
                     continue
-                if link["source_table"] not in allowed_tables:
+                if exclude_source and (source_table, source_id) == exclude_source:
                     continue
                 hydrated = self._hydrate_hit(
                     conn,
                     vector_id=vec_id,
                     score=sc,
-                    source_table=link["source_table"],
-                    source_id=int(link["source_id"]),
+                    source_table=source_table,
+                    source_id=source_id,
                     today_iso=today_iso,
                 )
                 if hydrated is None:
-                    stale_links.append((link["source_table"], int(link["source_id"])))
+                    stale_links.append((source_table, source_id))
                     continue
                 results.append(hydrated)
                 if len(results) >= top_k:
@@ -927,22 +1284,85 @@ class SemanticRetrievalService:
         return {
             "query": cleaned,
             "embedding_model": get_settings().embedding_model_name,
-            "backend": "faiss",
+            "backend": backend,
             "total_vectors": total_vectors,
             "results": results,
         }
 
+    def find_similar_products(
+        self,
+        product_id: int,
+        *,
+        top_k: int = 5,
+        min_score: float = 0.05,
+        auto_sync: bool = True,
+    ) -> dict[str, Any]:
+        """Finds semantically similar products for a SQLite product_id via Hugging Face + ChromaDB/FAISS."""
+        self._require_enabled()
+        model_name = get_settings().embedding_model_name.strip()
+        today_iso = date.today().isoformat()
+
+        with db_transaction() as conn:
+            doc = self._fetch_single_document(conn, "Products", product_id, model_name)
+            hydrated_target = self._hydrate_hit(
+                conn,
+                vector_id=0,
+                score=1.0,
+                source_table="Products",
+                source_id=product_id,
+                today_iso=today_iso,
+            )
+
+        if doc is None or hydrated_target is None:
+            from utils.exceptions import NotFoundException
+
+            raise NotFoundException(f"Product {product_id} not found.")
+
+        query_vec = self.embed_texts([doc.text])
+        search_res = self.search(
+            doc.text,
+            top_k=top_k,
+            source_types=["products"],
+            min_score=min_score,
+            auto_sync=auto_sync,
+            query_vec_override=query_vec,
+            exclude_source=("Products", product_id),
+        )
+        return {
+            "product": hydrated_target,
+            "embedding_model": search_res["embedding_model"],
+            "backend": search_res["backend"],
+            "total_vectors": search_res["total_vectors"],
+            "similar_products": search_res["results"],
+        }
+
     def get_status(self) -> dict[str, Any]:
-        """Inspects optional semantic retrieval configuration, FAISS index stats, and SQLite links."""
+        """Inspects semantic retrieval config, ChromaDB/FAISS vector counts, and SQLite links."""
         settings = get_settings()
-        index_path = self._get_index_path()
-        faiss_vectors = 0
-        faiss_available = True
+        backend = self._resolve_backend()
+        faiss_index_path = self._get_index_path()
+        chroma_dir = self._get_chroma_dir()
+        active_path = chroma_dir if backend == "chromadb" else faiss_index_path
+
+        chromadb_available = False
+        faiss_available = False
+        vector_count = 0
+
         try:
-            if index_path.exists():
-                faiss = self._import_faiss()
-                idx = faiss.read_index(str(index_path))
-                faiss_vectors = int(idx.ntotal)
+            self._import_chromadb()
+            chromadb_available = True
+            if backend == "chromadb":
+                collection, _ = self._get_chroma_collection()
+                vector_count = int(collection.count())
+        except AppException:
+            chromadb_available = False
+
+        try:
+            faiss = self._import_faiss()
+            faiss_available = True
+            if backend == "faiss" and faiss_index_path.exists():
+                idx = faiss.read_index(str(faiss_index_path))
+                vector_count = int(idx.ntotal)
         except AppException:
             faiss_available = False
 
@@ -963,19 +1383,22 @@ class SemanticRetrievalService:
 
         return {
             "enabled": settings.semantic_retrieval_enabled,
-            "backend": "faiss",
+            "backend": backend,
+            "chromadb_available": chromadb_available,
             "faiss_available": faiss_available,
             "embedding_model": settings.embedding_model_name,
-            "index_path": str(index_path),
-            "index_exists": index_path.exists(),
-            "faiss_vector_count": faiss_vectors,
+            "index_path": str(active_path),
+            "index_exists": active_path.exists(),
+            "vector_count": vector_count,
+            "faiss_vector_count": vector_count,
             "sqlite_link_count": total_links,
             "counts_by_source_table": link_counts,
+            "supported_source_types": list(SOURCE_TYPE_TO_TABLE.keys()),
             "source_of_truth": "sqlite3",
             "design_rationale": (
-                "FAISS IndexIDMap2 stores only normalized 384-dim embeddings and integer vector IDs; "
-                "Semantic_Vector_Links maps each vector ID to its live SQLite3 row so domain truth "
-                "is never duplicated or stale."
+                f"{backend.upper()} stores normalized 384-dim Hugging Face embeddings for fast cosine similarity across "
+                "Products, Sales invoices, Daily Insights, Marketing Strategies, and AI Recommendations; "
+                "Semantic_Vector_Links maps every vector back to live SQLite3 rows so domain truth is never duplicated or stale."
             ),
         }
 

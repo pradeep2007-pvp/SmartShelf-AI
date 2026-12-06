@@ -596,6 +596,79 @@ def build_semantic_grounded_prompt(
     )
 
 
+SEMANTIC_PRODUCT_RECOMMENDATIONS_SYSTEM_PROMPT = """
+You are the SmartShelf AI Semantic Product Recommendation Engine.
+Strict rules:
+1. Recommend ONLY real product_id and product_name values supplied in candidate_products or target_product. Never invent SKUs, prices, sales numbers, or stock levels.
+2. Ground recommendations in semantic similarity (ChromaDB + Hugging Face embeddings), live SQLite sellable_stock, expiry urgency, and retrieved_sales history.
+3. NEVER recommend selling, discounting, or bundling products that have sellable_stock <= 0 and expired_stock > 0; flag expired stock for quarantine only.
+4. Respond ONLY with ONE valid JSON object matching this exact schema:
+{
+  "summary": "2-3 sentence recommendation overview citing retrieved products and sales signals",
+  "recommendations": [
+    {
+      "product_id": 1,
+      "product_name": "Exact Product Name",
+      "recommendation_reason": "why this item matches the query, similar products, or retrieved sales",
+      "suggested_action": "actionable merchandising, cross-sell bundle, FEFO priority, or restock step"
+    }
+  ],
+  "sales_insight": "1-2 sentence takeaway from the retrieved POS sales invoices or empty string",
+  "safety_note": "short expiry/stock warning if applicable or empty string"
+}
+""".strip()
+
+
+def build_semantic_product_recommendations_prompt(
+    *,
+    query: str | None,
+    target_product: dict[str, Any] | None,
+    candidate_products: list[dict[str, Any]],
+    retrieved_sales: list[dict[str, Any]],
+    related_strategies: list[dict[str, Any]],
+) -> str:
+    """Formats ChromaDB-retrieved products, sales records, and strategies into a grounded Groq prompt."""
+    payload = {
+        "query": query,
+        "target_product": target_product,
+        "candidate_products": [
+            {
+                "product_id": hit["source_id"],
+                "similarity_score": hit["score"],
+                "name": (hit.get("record") or {}).get("name") or hit["title"],
+                "category": (hit.get("record") or {}).get("category"),
+                "selling_price": (hit.get("record") or {}).get("selling_price"),
+                "sellable_stock": (hit.get("record") or {}).get("sellable_stock"),
+                "expired_stock": (hit.get("record") or {}).get("expired_stock"),
+                "nearest_sellable_expiry": (hit.get("record") or {}).get("nearest_sellable_expiry"),
+                "description": (hit.get("record") or {}).get("description"),
+            }
+            for hit in candidate_products[:10]
+        ],
+        "retrieved_sales": [
+            {
+                "sale_id": hit["source_id"],
+                "similarity_score": hit["score"],
+                "summary": hit["summary"],
+            }
+            for hit in retrieved_sales[:6]
+        ],
+        "related_strategies": [
+            {
+                "source_ref": f"{hit['source_table']}#{hit['source_id']}",
+                "title": hit["title"],
+                "summary": hit["summary"],
+            }
+            for hit in related_strategies[:4]
+        ],
+    }
+    return (
+        "Generate grounded product recommendations using ONLY the retrieved SQLite3 + ChromaDB records below:\n"
+        f"{json.dumps(payload, indent=2)}"
+    )
+
+
+
 
 
 

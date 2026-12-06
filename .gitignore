@@ -36,6 +36,8 @@ build/
 *.sqlite3
 *.faiss
 *.faiss.tmp
+*_chroma/
+chroma_db/
 
 # Logs & OS/Editor artifacts
 logs/

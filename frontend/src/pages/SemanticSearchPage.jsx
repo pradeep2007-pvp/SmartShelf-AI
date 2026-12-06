@@ -11,7 +11,9 @@ import Badge from '../components/common/Badge';
 import Card from '../components/common/Card';
 import {
   askSemanticAssistant,
+  findSimilarProducts,
   getSemanticStatus,
+  recommendProductsSemantic,
   searchSemanticContext,
   syncSemanticIndex,
 } from '../services/semanticService.js';
@@ -19,6 +21,7 @@ import {
 const SOURCE_FILTERS = [
   { key: 'all', label: 'All Sources' },
   { key: 'products', label: 'Products' },
+  { key: 'sales', label: 'Sales Transactions' },
   { key: 'inventory_insights', label: 'Past Inventory Insights' },
   { key: 'marketing_strategies', label: 'Marketing Strategies' },
   { key: 'recommendations', label: 'AI Recommendations' },
@@ -26,8 +29,8 @@ const SOURCE_FILTERS = [
 
 const DEMO_QUERIES = [
   'lactose free chilled beverage or milk',
+  'recent yogurt and granola sales invoices',
   'bundle offers for near-expiry chilled products',
-  'days with expired stock alerts and wastage',
   'fresh greens or omega-3 seafood inventory',
 ];
 
@@ -35,6 +38,8 @@ function formatSourceLabel(sourceType) {
   switch (sourceType) {
     case 'products':
       return 'Product';
+    case 'sales':
+      return 'Sales Invoice';
     case 'inventory_insights':
       return 'Inventory Insight';
     case 'marketing_strategies':
@@ -61,6 +66,7 @@ export default function SemanticSearchPage() {
   const [feedback, setFeedback] = useState('');
   const [searchHits, setSearchHits] = useState([]);
   const [ragResponse, setRagResponse] = useState(null);
+  const [recResponse, setRecResponse] = useState(null);
 
   async function refreshStatus() {
     try {
@@ -98,8 +104,9 @@ export default function SemanticSearchPage() {
     setFeedback('');
     try {
       const res = await syncSemanticIndex({ forceRebuild });
+      const engineLabel = (res.backend || status?.backend || 'chromadb').toUpperCase();
       setFeedback(
-        `FAISS index synced (${res.total_indexed_vectors} vectors: +${res.added} added, ${res.updated} updated, ${res.removed} removed).`,
+        `${engineLabel} index synced (${res.total_indexed_vectors} vectors: +${res.added} added, ${res.updated} updated, ${res.removed} removed).`,
       );
       await refreshStatus();
     } catch (err) {
@@ -118,6 +125,7 @@ export default function SemanticSearchPage() {
     setRunning(true);
     setError('');
     setRagResponse(null);
+    setRecResponse(null);
     try {
       const sourceTypes = selectedSource === 'all' ? null : [selectedSource];
       const res = await searchSemanticContext({
@@ -135,14 +143,61 @@ export default function SemanticSearchPage() {
     }
   }
 
-  async function executeAskGroq(rawQuery = query) {
-    const clean = rawQuery.trim();
-    if (clean.length < 2) {
-      setError('Enter a question to test FAISS retrieval + Groq reasoning.');
+  async function executeFindSimilar(productId) {
+    setRunning(true);
+    setError('');
+    setRagResponse(null);
+    setRecResponse(null);
+    try {
+      const res = await findSimilarProducts(productId, { topK: 5, minScore: 0.05 });
+      setSearchHits(res.similar_products || []);
+      setFeedback(
+        `Showing ${(res.similar_products || []).length} product(s) semantically similar to ${res.product?.title || `Product #${productId}`}.`,
+      );
+      await refreshStatus();
+    } catch (err) {
+      setError(err.message || 'Similar product lookup failed.');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function executeRecommend({ rawQuery = query, productId = null } = {}) {
+    const clean = (rawQuery || '').trim();
+    if (!clean && !productId) {
+      setError('Enter a query or select a product to generate AI recommendations.');
       return;
     }
     setRunning(true);
     setError('');
+    setRagResponse(null);
+    try {
+      const res = await recommendProductsSemantic({
+        query: clean || null,
+        productId,
+        topK: 5,
+        minScore: 0.05,
+        includeAi: true,
+      });
+      setRecResponse(res);
+      setSearchHits(res.retrieved_sales || []);
+      await refreshStatus();
+    } catch (err) {
+      setError(err.message || 'AI product recommendation request failed.');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function executeAskGroq(rawQuery = query) {
+    const clean = rawQuery.trim();
+    if (clean.length < 2) {
+      setError('Enter a question to test vector retrieval + Groq reasoning.');
+      return;
+    }
+    setRunning(true);
+    setError('');
+    setRecResponse(null);
     try {
       const sourceTypes = selectedSource === 'all' ? null : [selectedSource];
       const res = await askSemanticAssistant({
@@ -170,11 +225,11 @@ export default function SemanticSearchPage() {
             Semantic Retrieval &amp; Grounded AI
           </h2>
           <p className="text-sm text-slate-500">
-            Optional Hugging Face{' '}
+            Hugging Face{' '}
             <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">
               all-MiniLM-L6-v2
             </code>{' '}
-            + FAISS vector search linked directly to live SQLite3 records.
+            + {(status?.backend || 'chromadb').toUpperCase()} vector search for products, similar items, sales retrieval &amp; AI recommendations.
           </p>
         </div>
 
@@ -222,16 +277,16 @@ export default function SemanticSearchPage() {
             Vector Engine
           </p>
           <p className="mt-1 text-base font-bold text-slate-900">
-            FAISS (IndexIDMap2)
+            {status?.backend === 'faiss' ? 'FAISS (IndexIDMap2)' : 'ChromaDB (Persistent)'}
           </p>
-          <p className="text-xs text-slate-500">Cosine / normalized IP</p>
+          <p className="text-xs text-slate-500">Cosine similarity · 384-dim</p>
         </Card>
         <Card>
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
             Indexed Vectors
           </p>
           <p className="mt-1 text-xl font-bold text-slate-900">
-            {status?.faiss_vector_count ?? 0}
+            {status?.vector_count ?? status?.faiss_vector_count ?? 0}
           </p>
           <p className="text-xs text-slate-500">
             SQLite links: {status?.sqlite_link_count ?? 0}
@@ -318,6 +373,16 @@ export default function SemanticSearchPage() {
             </button>
 
             <button
+              type="button"
+              onClick={() => executeRecommend()}
+              disabled={running || !query.trim()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+              <span>AI Recommend</span>
+            </button>
+
+            <button
               type="submit"
               disabled={running || !query.trim()}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
@@ -327,16 +392,63 @@ export default function SemanticSearchPage() {
               ) : (
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
               )}
-              <span>Ask Groq with Context</span>
+              <span>Ask Groq</span>
             </button>
           </form>
         </div>
       </Card>
 
+      {recResponse && (
+        <Card
+          title="AI-Powered Product Recommendations"
+          subtitle={`Generated via ${recResponse.explanation_source === 'groq' ? 'Groq Cloud LLM' : 'Deterministic Rules'} + ${(recResponse.backend || 'chromadb').toUpperCase()} (${(recResponse.retrieved_sales || []).length} sales invoice(s) retrieved)`}
+        >
+          <div className="space-y-3">
+            <p className="text-sm leading-relaxed text-slate-800">{recResponse.summary}</p>
+            {recResponse.sales_insight && (
+              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                <strong className="font-semibold text-slate-900">Sales Signal:</strong>{' '}
+                {recResponse.sales_insight}
+              </p>
+            )}
+            {recResponse.safety_note && (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                {recResponse.safety_note}
+              </p>
+            )}
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {(recResponse.recommendations || []).map((rec) => (
+                <div
+                  key={rec.product_id}
+                  className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      {rec.product_name}
+                    </h4>
+                    <Badge variant="green">
+                      Match {(Number(rec.similarity_score) * 100).toFixed(1)}%
+                    </Badge>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {rec.category} · Price ${Number(rec.selling_price).toFixed(2)} · Sellable Stock:{' '}
+                    {rec.sellable_stock}
+                  </p>
+                  <p className="mt-2 text-xs text-slate-700">{rec.recommendation_reason}</p>
+                  <p className="mt-1 text-xs font-medium text-emerald-800">
+                    Action: {rec.suggested_action}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </Card>
+      )}
+
       {ragResponse && (
         <Card
           title="Groq Grounded Answer"
-          subtitle={`Generated using ${ragResponse.explanation_source === 'groq' ? 'Groq Cloud LLM' : 'Deterministic Fallback'} + ${(ragResponse.retrieved_context || []).length} FAISS-retrieved SQLite3 record(s)`}
+          subtitle={`Generated using ${ragResponse.explanation_source === 'groq' ? 'Groq Cloud LLM' : 'Deterministic Fallback'} + ${(ragResponse.retrieved_context || []).length} retrieved SQLite3 record(s)`}
         >
           <div className="space-y-3">
             <p className="text-sm leading-relaxed text-slate-800">
@@ -405,6 +517,26 @@ export default function SemanticSearchPage() {
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
                   {hit.summary}
                 </p>
+                {hit.source_table === 'Products' && (
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => executeFindSimilar(hit.source_id)}
+                      disabled={running}
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      Find Similar Products
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => executeRecommend({ productId: hit.source_id })}
+                      disabled={running}
+                      className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                    >
+                      AI Recommend Around Product
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>

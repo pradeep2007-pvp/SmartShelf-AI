@@ -41,8 +41,9 @@ class Settings(BaseSettings):
     alert_scheduler_enabled: bool = True
     alert_scheduler_interval_seconds: float = Field(default=60.0, ge=0.1, le=86400.0)
 
-    # Optional Semantic Retrieval (Hugging Face embeddings + FAISS index)
+    # Optional Semantic Retrieval (Hugging Face embeddings + ChromaDB / FAISS index)
     semantic_retrieval_enabled: bool = True
+    semantic_vector_backend: str = "chromadb"
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
     semantic_index_path: str = ""
     embedding_local_files_only: bool = False

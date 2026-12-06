@@ -505,6 +505,7 @@ class PreventionStrategiesAnalyzeRequest(BaseModel):
 
 SemanticSourceType = Literal[
     "products",
+    "sales",
     "inventory_insights",
     "marketing_strategies",
     "recommendations",
@@ -512,7 +513,7 @@ SemanticSourceType = Literal[
 
 
 class SemanticSyncRequest(BaseModel):
-    """Options for synchronizing the FAISS vector index with SQLite3 records."""
+    """Options for synchronizing the ChromaDB / FAISS vector index with SQLite3 records."""
 
     force_rebuild: bool = Field(default=False)
 
@@ -558,6 +559,44 @@ class GroqSemanticGroundedAnswer(BaseModel):
     answer: str = Field(..., min_length=3, max_length=1500)
     highlights: list[str] = Field(default_factory=list)
     cited_sources: list[str] = Field(default_factory=list)
+    safety_note: str = Field(default="", max_length=400)
+
+
+class SemanticRecommendRequest(BaseModel):
+    """Request for AI-powered product recommendations grounded in ChromaDB products & sales."""
+
+    query: str | None = Field(default=None, max_length=500)
+    product_id: int | None = Field(default=None, gt=0)
+    top_k: int = Field(default=5, ge=1, le=15)
+    min_score: float = Field(default=0.05, ge=-1.0, le=1.0)
+    include_ai: bool = Field(default=True)
+
+    @model_validator(mode="after")
+    def validate_query_or_product(self) -> "SemanticRecommendRequest":
+        cleaned = (self.query or "").strip()
+        if not cleaned and self.product_id is None:
+            raise ValueError("Provide either a natural-language query or a product_id.")
+        if cleaned and len(cleaned) < 2 and self.product_id is None:
+            raise ValueError("Search query must be at least 2 non-space characters.")
+        self.query = cleaned or None
+        return self
+
+
+class GroqSemanticProductRecommendationItem(BaseModel):
+    """Single AI-recommended product grounded in SQLite3 + vector similarity."""
+
+    product_id: int = Field(..., gt=0)
+    product_name: str = Field(..., min_length=1, max_length=200)
+    recommendation_reason: str = Field(..., min_length=3, max_length=600)
+    suggested_action: str = Field(..., min_length=3, max_length=400)
+
+
+class GroqSemanticProductRecommendations(BaseModel):
+    """Structured Groq response for AI-powered product recommendations."""
+
+    summary: str = Field(..., min_length=3, max_length=1200)
+    recommendations: list[GroqSemanticProductRecommendationItem] = Field(default_factory=list)
+    sales_insight: str = Field(default="", max_length=600)
     safety_note: str = Field(default="", max_length=400)
 
 

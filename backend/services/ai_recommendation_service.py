@@ -7,10 +7,12 @@ from agents.prompts import (
     PRODUCT_RISK_EXPLANATION_SYSTEM_PROMPT,
     PROMPT_TEMPLATE_VERSION,
     SEMANTIC_GROUNDED_SYSTEM_PROMPT,
+    SEMANTIC_PRODUCT_RECOMMENDATIONS_SYSTEM_PROMPT,
     STORE_ASSISTANT_SYSTEM_PROMPT,
     build_expiry_mitigation_prompt,
     build_product_risk_prompt,
     build_semantic_grounded_prompt,
+    build_semantic_product_recommendations_prompt,
     build_store_assistant_prompt,
 )
 from database import db_transaction
@@ -19,6 +21,7 @@ from schemas import (
     GroqMitigationPlan,
     GroqRiskExplanation,
     GroqSemanticGroundedAnswer,
+    GroqSemanticProductRecommendations,
 )
 from services import batch_service, expiry_service, product_service, sales_service, stock_service
 from services.groq_service import GroqService, groq_service
@@ -400,6 +403,216 @@ def answer_semantic_query(
         "highlights": highlights,
         "cited_sources": cited_sources,
         "safety_note": safety_note,
+        "explanation_source": explanation_source,
+        "groq_meta": groq_meta,
+    }
+
+
+def recommend_products_semantic(
+    *,
+    query: str | None = None,
+    product_id: int | None = None,
+    top_k: int = 5,
+    min_score: float = 0.05,
+    include_ai: bool = True,
+    llm: GroqService | None = None,
+    semantic: SemanticRetrievalService | None = None,
+) -> dict[str, Any]:
+    """
+    Combines ChromaDB + Hugging Face embeddings across Products, Sales invoices, and Strategies
+    to deliver grounded AI-powered product recommendations (with deterministic fallback).
+    """
+    sem = semantic or semantic_service
+    ai_client = llm or groq_service
+
+    target_product_hit: dict[str, Any] | None = None
+    if product_id is not None:
+        sim_res = sem.find_similar_products(
+            product_id,
+            top_k=top_k,
+            min_score=min_score,
+            auto_sync=True,
+        )
+        target_product_hit = sim_res["product"]
+        candidate_products = sim_res["similar_products"]
+        effective_query = (query or target_product_hit["title"]).strip()
+        backend_used = sim_res["backend"]
+        embedding_model = sim_res["embedding_model"]
+        total_vectors = sim_res["total_vectors"]
+    else:
+        effective_query = (query or "").strip()
+        prod_search = sem.search(
+            effective_query,
+            top_k=top_k,
+            source_types=["products"],
+            min_score=min_score,
+            auto_sync=True,
+        )
+        candidate_products = prod_search["results"]
+        backend_used = prod_search["backend"]
+        embedding_model = prod_search["embedding_model"]
+        total_vectors = prod_search["total_vectors"]
+
+    sales_search = sem.search(
+        effective_query,
+        top_k=5,
+        source_types=["sales"],
+        min_score=min(min_score, 0.05),
+        auto_sync=False,
+    )
+    retrieved_sales = sales_search["results"]
+
+    strategy_search = sem.search(
+        effective_query,
+        top_k=4,
+        source_types=["marketing_strategies", "recommendations"],
+        min_score=min(min_score, 0.05),
+        auto_sync=False,
+    )
+    related_strategies = strategy_search["results"]
+
+    if not candidate_products and target_product_hit is None:
+        return {
+            "query": query,
+            "product_id": product_id,
+            "target_product": None,
+            "backend": backend_used,
+            "embedding_model": embedding_model,
+            "total_vectors": total_vectors,
+            "summary": "No matching products found in semantic index above similarity threshold.",
+            "recommendations": [],
+            "sales_insight": "",
+            "safety_note": "",
+            "retrieved_sales": retrieved_sales,
+            "related_strategies": related_strategies,
+            "explanation_source": "python_rules",
+            "groq_meta": None,
+        }
+
+    # Build authoritative lookup & deterministic fallback recommendations
+    rec_by_product: dict[int, dict[str, Any]] = {}
+    if target_product_hit is not None:
+        rec_by_product[int(target_product_hit["source_id"])] = target_product_hit
+    for hit in candidate_products:
+        rec_by_product[int(hit["source_id"])] = hit
+
+    fallback_items: list[dict[str, Any]] = []
+    has_expired_stock = False
+    for hit in candidate_products[:top_k]:
+        rec = hit.get("record") or {}
+        sellable = int(rec.get("sellable_stock") or 0)
+        expired = int(rec.get("expired_stock") or 0)
+        nearest_exp = rec.get("nearest_sellable_expiry")
+        if expired > 0:
+            has_expired_stock = True
+
+        if sellable <= 0 and expired > 0:
+            reason = f"High semantic match ({hit['score']:.2f}), but 0 sellable units and {expired} expired unit(s)."
+            action = "Quarantine expired stock immediately and restock fresh batch before promoting."
+        elif nearest_exp and sellable > 0:
+            reason = f"Semantic similarity {hit['score']:.2f} in {rec.get('category', 'Store')} with {sellable} sellable unit(s) expiring {nearest_exp}."
+            action = f"Feature in FEFO priority or bundle with companion items at ${float(rec.get('selling_price') or 0):.2f}."
+        elif sellable > 0:
+            reason = f"Semantic similarity {hit['score']:.2f} ({rec.get('category', 'Store')}); {sellable} healthy sellable unit(s) in stock."
+            action = f"Recommend as active companion or alternative at ${float(rec.get('selling_price') or 0):.2f}."
+        else:
+            reason = f"Semantic similarity {hit['score']:.2f}, currently out of sellable stock."
+            action = "Reorder stock from supplier before featuring in store campaigns."
+
+        fallback_items.append(
+            {
+                "product_id": int(hit["source_id"]),
+                "product_name": rec.get("name") or hit["title"],
+                "similarity_score": hit["score"],
+                "sellable_stock": sellable,
+                "expired_stock": expired,
+                "selling_price": float(rec.get("selling_price") or 0.0),
+                "category": rec.get("category") or "",
+                "recommendation_reason": reason,
+                "suggested_action": action,
+            }
+        )
+
+    sales_insight = (
+        f"Retrieved {len(retrieved_sales)} relevant sales invoice(s), led by {retrieved_sales[0]['title']}."
+        if retrieved_sales
+        else "No matching historical POS sales invoices exceeded similarity threshold yet."
+    )
+    safety_note = (
+        "Safety compliance: Expired units detected on one or more matched items—quarantine expired stock and sell non-expired FEFO lots only."
+        if has_expired_stock
+        else ""
+    )
+    summary = (
+        f"Identified {len(fallback_items)} semantically aligned product recommendation(s) via {backend_used.upper()} + Hugging Face embeddings"
+        + (f" alongside {len(retrieved_sales)} relevant POS sale(s)." if retrieved_sales else ".")
+    )
+    recommendations = fallback_items
+    explanation_source = "python_rules"
+    groq_meta = None
+
+    if include_ai and candidate_products:
+        try:
+            prompt = build_semantic_product_recommendations_prompt(
+                query=effective_query,
+                target_product=target_product_hit,
+                candidate_products=candidate_products,
+                retrieved_sales=retrieved_sales,
+                related_strategies=related_strategies,
+            )
+            parsed, groq_meta = ai_client.generate_structured_json(
+                system_prompt=SEMANTIC_PRODUCT_RECOMMENDATIONS_SYSTEM_PROMPT,
+                user_prompt=prompt,
+                response_model=GroqSemanticProductRecommendations,
+                task_name="semantic_product_recommendations",
+            )
+            grounded_ai_items: list[dict[str, Any]] = []
+            for item in parsed.recommendations:
+                matched_hit = rec_by_product.get(int(item.product_id))
+                if not matched_hit:
+                    continue
+                rec = matched_hit.get("record") or {}
+                sellable = int(rec.get("sellable_stock") or 0)
+                expired = int(rec.get("expired_stock") or 0)
+                action = item.suggested_action
+                if sellable <= 0 and expired > 0:
+                    action = "Quarantine expired stock only; do not sell or discount expired units."
+                grounded_ai_items.append(
+                    {
+                        "product_id": int(matched_hit["source_id"]),
+                        "product_name": rec.get("name") or item.product_name,
+                        "similarity_score": matched_hit["score"],
+                        "sellable_stock": sellable,
+                        "expired_stock": expired,
+                        "selling_price": float(rec.get("selling_price") or 0.0),
+                        "category": rec.get("category") or "",
+                        "recommendation_reason": item.recommendation_reason,
+                        "suggested_action": action,
+                    }
+                )
+            if grounded_ai_items:
+                recommendations = grounded_ai_items
+                summary = parsed.summary or summary
+                sales_insight = parsed.sales_insight or sales_insight
+                if parsed.safety_note:
+                    safety_note = parsed.safety_note
+                explanation_source = "groq"
+        except AppException:
+            explanation_source = "python_rules"
+
+    return {
+        "query": query,
+        "product_id": product_id,
+        "target_product": target_product_hit,
+        "backend": backend_used,
+        "embedding_model": embedding_model,
+        "total_vectors": total_vectors,
+        "summary": summary,
+        "recommendations": recommendations,
+        "sales_insight": sales_insight,
+        "safety_note": safety_note,
+        "retrieved_sales": retrieved_sales,
+        "related_strategies": related_strategies,
         "explanation_source": explanation_source,
         "groq_meta": groq_meta,
     }

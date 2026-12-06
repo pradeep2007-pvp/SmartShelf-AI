@@ -1,21 +1,23 @@
 import { apiRequest, IS_API_CONNECTED } from './apiClient.js';
 
 /**
- * Frontend client for SmartShelf AI's optional FAISS + Hugging Face semantic retrieval endpoints.
+ * Frontend client for SmartShelf AI's optional ChromaDB / FAISS + Hugging Face semantic retrieval endpoints.
  * Keeps SQLite3 as the authoritative source of truth.
  */
 export async function getSemanticStatus() {
   if (!IS_API_CONNECTED) {
     return {
       enabled: false,
-      backend: 'faiss',
+      backend: 'chromadb',
+      chromadb_available: false,
       faiss_available: false,
       embedding_model: 'sentence-transformers/all-MiniLM-L6-v2',
+      vector_count: 0,
       faiss_vector_count: 0,
       sqlite_link_count: 0,
       counts_by_source_table: {},
       source_of_truth: 'sqlite3',
-      design_rationale: 'Connect the FastAPI backend to enable Hugging Face + FAISS semantic retrieval.',
+      design_rationale: 'Connect the FastAPI backend to enable Hugging Face + ChromaDB semantic retrieval.',
     };
   }
   return apiRequest('/api/semantic/status');
@@ -90,6 +92,57 @@ export async function askSemanticAssistant({
       question,
       top_k: topK,
       source_types: sourceTypes && sourceTypes.length > 0 ? sourceTypes : null,
+      min_score: minScore,
+      include_ai: includeAi,
+    }),
+  });
+}
+
+export async function findSimilarProducts(productId, { topK = 5, minScore = 0.05 } = {}) {
+  if (!IS_API_CONNECTED) {
+    return {
+      product: null,
+      embedding_model: 'sentence-transformers/all-MiniLM-L6-v2',
+      backend: 'chromadb',
+      total_vectors: 0,
+      similar_products: [],
+    };
+  }
+  return apiRequest(
+    `/api/semantic/similar-products/${encodeURIComponent(productId)}?top_k=${topK}&min_score=${minScore}`,
+  );
+}
+
+export async function recommendProductsSemantic({
+  query = null,
+  productId = null,
+  topK = 5,
+  minScore = 0.05,
+  includeAi = true,
+} = {}) {
+  if (!IS_API_CONNECTED) {
+    return {
+      query,
+      product_id: productId,
+      target_product: null,
+      backend: 'chromadb',
+      embedding_model: 'sentence-transformers/all-MiniLM-L6-v2',
+      total_vectors: 0,
+      summary: 'Connect the FastAPI backend to run ChromaDB + Groq product recommendations.',
+      recommendations: [],
+      sales_insight: '',
+      safety_note: '',
+      retrieved_sales: [],
+      related_strategies: [],
+      explanation_source: 'offline',
+    };
+  }
+  return apiRequest('/api/semantic/recommend', {
+    method: 'POST',
+    body: JSON.stringify({
+      query: query || null,
+      product_id: productId ?? null,
+      top_k: topK,
       min_score: minScore,
       include_ai: includeAi,
     }),
