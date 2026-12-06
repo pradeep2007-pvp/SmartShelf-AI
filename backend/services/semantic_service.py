@@ -311,11 +311,13 @@ class SemanticRetrievalService:
             # Prefer local Hugging Face cache first for instant offline/sandbox startup
             if model_name not in self._local_cache_missing_models:
                 try:
-                    logger.info("Loading Hugging Face embedding model from local cache: %s", model_name)
-                    self._encoder = SentenceTransformer(
+                    logger.info("Loading Hugging Face embedding model from local cache on CPU: %s", model_name)
+                    embedding_model = SentenceTransformer(
                         model_name,
+                        device="cpu",
                         local_files_only=True,
                     )
+                    self._encoder = embedding_model
                     self._encoder_model_name = model_name
                     self._local_cache_missing_models.discard(model_name)
                     return self._encoder
@@ -329,11 +331,13 @@ class SemanticRetrievalService:
                     code="EMBEDDING_CACHE_UNAVAILABLE",
                 )
 
-            logger.info("Downloading Hugging Face embedding model: %s", model_name)
-            self._encoder = SentenceTransformer(
+            logger.info("Downloading Hugging Face embedding model on CPU: %s", model_name)
+            embedding_model = SentenceTransformer(
                 model_name,
+                device="cpu",
                 local_files_only=False,
             )
+            self._encoder = embedding_model
             self._encoder_model_name = model_name
             self._local_cache_missing_models.discard(model_name)
         except AppException:
