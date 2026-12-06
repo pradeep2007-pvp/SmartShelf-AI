@@ -1,16 +1,19 @@
+import { useState } from 'react';
 import { BrowserRouter } from 'react-router-dom';
-import AppLayout from './components/layout/AppLayout';
+import { AuthProvider } from './context/AuthContext';
 import AppRoutes from './routes/AppRoutes';
 
 /**
- * Root application component wrapping router and shared layout shell.
+ * Root application component providing authentication context, routing, and shared search state.
  */
 export default function App() {
+  const [searchQuery, setSearchQuery] = useState('');
+
   return (
     <BrowserRouter>
-      <AppLayout>
-        <AppRoutes />
-      </AppLayout>
+      <AuthProvider>
+        <AppRoutes searchQuery={searchQuery} onSearchChange={setSearchQuery} />
+      </AuthProvider>
     </BrowserRouter>
   );
 }

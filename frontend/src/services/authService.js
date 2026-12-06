@@ -1,0 +1,315 @@
+import {
+  isValidEmail,
+  validateLoginForm,
+  validateRegisterForm,
+} from '../utils/authValidation.js';
+import { API_BASE_URL, apiRequest, IS_API_CONNECTED } from './apiClient.js';
+
+const USE_BACKEND_AUTH =
+  typeof import.meta !== 'undefined' &&
+  import.meta.env?.VITE_ENABLE_BACKEND_AUTH === 'true';
+export const IS_BACKEND_AUTH_ENABLED = IS_API_CONNECTED && USE_BACKEND_AUTH;
+
+const SESSION_STORAGE_KEY = 'smartshelf_ui_session_preview';
+const ACCOUNTS_STORAGE_KEY = 'smartshelf_ui_accounts_preview';
+
+// Fallback in-memory account map when window.sessionStorage is unavailable.
+const memoryAccounts = new Map();
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function toHex(buffer) {
+  return Array.from(new Uint8Array(buffer))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function generateSaltHex() {
+  if (globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    return toHex(bytes);
+  }
+  return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+}
+
+async function computeSaltedDigest(saltHex, password) {
+  const input = `${saltHex}:${password}`;
+  if (globalThis.crypto?.subtle) {
+    const encoded = new TextEncoder().encode(input);
+    const hashBuffer = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+    return toHex(hashBuffer);
+  }
+  throw new Error('Secure Web Crypto API is unavailable in this browser context.');
+}
+
+function loadRegisteredAccounts() {
+  if (typeof window === 'undefined' || !window.sessionStorage) {
+    return memoryAccounts;
+  }
+  const raw = window.sessionStorage.getItem(ACCOUNTS_STORAGE_KEY);
+  if (!raw) return new Map();
+
+  try {
+    const parsed = JSON.parse(raw);
+    return new Map(Object.entries(parsed));
+  } catch {
+    return new Map();
+  }
+}
+
+function saveRegisteredAccounts(accountsMap) {
+  if (typeof window === 'undefined' || !window.sessionStorage) {
+    memoryAccounts.clear();
+    for (const [k, v] of accountsMap.entries()) {
+      memoryAccounts.set(k, v);
+    }
+    return;
+  }
+  window.sessionStorage.setItem(
+    ACCOUNTS_STORAGE_KEY,
+    JSON.stringify(Object.fromEntries(accountsMap.entries())),
+  );
+}
+
+function saveSessionPreview(user) {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user));
+}
+
+/**
+ * Reads the current non-sensitive UI session preview from sessionStorage.
+ * @returns {{ id: string, name: string, email: string, isPreviewSession: boolean } | null}
+ */
+export function getStoredSession() {
+  if (typeof window === 'undefined' || !window.sessionStorage) return null;
+  const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  if (!raw) return null;
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.email === 'string' &&
+      typeof parsed.name === 'string'
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clears the current frontend UI session preview.
+ */
+export async function logoutUser() {
+  if (IS_BACKEND_AUTH_ENABLED) {
+    await apiRequest('/api/auth/logout', { method: 'POST' });
+  } else {
+    await delay(200);
+  }
+
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  }
+}
+
+/**
+ * Authenticates a user via Day 2 backend API when configured, or against accounts
+ * registered in frontend preview mode. Rejects unregistered accounts and wrong passwords.
+ * Never stores plain-text passwords.
+ * @param {{ email: string, password: string }} credentials
+ */
+export async function loginWithEmail({ email, password }) {
+  const errors = validateLoginForm({ email, password });
+  if (Object.keys(errors).length > 0) {
+    throw new Error(Object.values(errors)[0]);
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+
+  if (IS_BACKEND_AUTH_ENABLED) {
+    const data = await apiRequest('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: normalizedEmail, password }),
+    });
+    saveSessionPreview(data.user);
+    return data;
+  }
+
+  await delay(450);
+
+  const accounts = loadRegisteredAccounts();
+  const account = accounts.get(normalizedEmail);
+
+  if (!account) {
+    throw new Error(
+      'No account found for this email. Please create an account first.',
+    );
+  }
+
+  if (account.provider === 'google' && !account.passwordDigestHex) {
+    throw new Error(
+      'This account uses Google Sign-In. Please click "Sign in with Google".',
+    );
+  }
+
+  const candidateDigest = await computeSaltedDigest(account.saltHex, password);
+  if (candidateDigest !== account.passwordDigestHex) {
+    throw new Error('Incorrect password for this account.');
+  }
+
+  const user = {
+    id: account.id,
+    name: account.name,
+    email: account.email,
+    provider: account.provider || 'email',
+    isPreviewSession: true,
+  };
+
+  saveSessionPreview(user);
+  return {
+    user,
+    message: 'Signed in (frontend preview mode).',
+  };
+}
+
+/**
+ * Initiates Google OAuth on Day 2 backend when configured, or completes a
+ * frontend Google sign-in preview with validated profile fields (no fake OAuth tokens).
+ * @param {{ name: string, email: string }} profile
+ */
+export async function signInWithGoogle({ name, email }) {
+  if (IS_BACKEND_AUTH_ENABLED && API_BASE_URL) {
+    if (typeof window !== 'undefined') {
+      window.location.assign(`${API_BASE_URL}/api/auth/google`);
+    }
+    return { redirecting: true };
+  }
+
+  const trimmedName = String(name ?? '').trim();
+  const normalizedEmail = String(email ?? '').trim().toLowerCase();
+
+  if (trimmedName.length < 2) {
+    throw new Error('Google display name must be at least 2 characters.');
+  }
+  if (!isValidEmail(normalizedEmail)) {
+    throw new Error('Enter a valid Google email address.');
+  }
+
+  await delay(450);
+
+  const accounts = loadRegisteredAccounts();
+  const existing = accounts.get(normalizedEmail);
+  const id = existing?.id || `GGL-${Date.now().toString().slice(-4)}`;
+
+  if (!existing) {
+    accounts.set(normalizedEmail, {
+      id,
+      name: trimmedName,
+      email: normalizedEmail,
+      provider: 'google',
+    });
+    saveRegisteredAccounts(accounts);
+  }
+
+  const user = {
+    id,
+    name: existing?.name || trimmedName,
+    email: normalizedEmail,
+    provider: 'google',
+    isPreviewSession: true,
+  };
+
+  saveSessionPreview(user);
+  return {
+    user,
+    message: 'Signed in with Google (frontend preview mode).',
+  };
+}
+
+/**
+ * Registers a user via Day 2 backend API when configured, or frontend preview mode.
+ * Stores only a salted SHA-256 digest (never plain-text passwords) for session verification.
+ * @param {{ name: string, email: string, password: string, confirmPassword?: string }} payload
+ */
+export async function registerUser({
+  name,
+  email,
+  password,
+  confirmPassword,
+}) {
+  const errors = validateRegisterForm({
+    name,
+    email,
+    password,
+    confirmPassword,
+  });
+  if (Object.keys(errors).length > 0) {
+    throw new Error(Object.values(errors)[0]);
+  }
+
+  const trimmedName = name.trim();
+  const normalizedEmail = email.trim().toLowerCase();
+
+  if (IS_BACKEND_AUTH_ENABLED) {
+    const data = await apiRequest('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: trimmedName,
+        email: normalizedEmail,
+        password,
+      }),
+    });
+    saveSessionPreview(data.user);
+    return data;
+  }
+
+  await delay(500);
+
+  const accounts = loadRegisteredAccounts();
+  if (normalizedEmail === 'taken@smartshelf.ai' || accounts.has(normalizedEmail)) {
+    throw new Error('An account with this email already exists.');
+  }
+
+  const saltHex = generateSaltHex();
+  const passwordDigestHex = await computeSaltedDigest(saltHex, password);
+  const id = `USR-${Date.now().toString().slice(-4)}`;
+
+  accounts.set(normalizedEmail, {
+    id,
+    name: trimmedName,
+    email: normalizedEmail,
+    saltHex,
+    passwordDigestHex,
+  });
+  saveRegisteredAccounts(accounts);
+
+  const user = {
+    id,
+    name: trimmedName,
+    email: normalizedEmail,
+    isPreviewSession: true,
+  };
+
+  saveSessionPreview(user);
+  return {
+    user,
+    message: 'Account created (frontend preview mode).',
+  };
+}
+
+/**
+ * Clears preview accounts and active session (for automated tests).
+ */
+export function resetPreviewAuth() {
+  memoryAccounts.clear();
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    window.sessionStorage.removeItem(ACCOUNTS_STORAGE_KEY);
+    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  }
+}
