@@ -619,6 +619,14 @@ class UserLoginRequest(BaseModel):
         return value.strip().lower()
 
 
+class GoogleAuthRequest(BaseModel):
+    """Google Identity Services ID token payload for sign-up/sign-in."""
+
+    credential: str = Field(..., min_length=20, max_length=8192)
+    role: Literal["owner", "manager", "staff"] = Field(default="manager")
+
+
+
 
 
 

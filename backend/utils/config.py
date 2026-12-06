@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     auth_token_ttl_seconds: int = Field(default=86400, ge=60, le=2592000)
     auth_max_failed_attempts: int = Field(default=5, ge=2, le=20)
     auth_lockout_seconds: int = Field(default=60, ge=5, le=3600)
+    google_client_id: str = ""
 
     model_config = SettingsConfigDict(
         env_file=str(BACKEND_DIR / ".env"),

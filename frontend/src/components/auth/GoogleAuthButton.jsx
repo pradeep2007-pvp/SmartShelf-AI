@@ -1,6 +1,9 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Mail, User } from 'lucide-react';
-import { IS_BACKEND_AUTH_ENABLED } from '../../services/authService.js';
+import {
+  getGoogleAuthConfig,
+  IS_BACKEND_AUTH_ENABLED,
+} from '../../services/authService.js';
 import { isValidEmail } from '../../utils/authValidation.js';
 import Modal from '../common/Modal';
 import FormAlert from './FormAlert';
@@ -17,8 +20,57 @@ const PREVIEW_GOOGLE_ACCOUNTS = [
   },
 ];
 
+const GOOGLE_GSI_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
+
+let googleScriptPromise = null;
+
+function loadGoogleGsiScript() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.reject(new Error('Browser DOM unavailable.'));
+  }
+  if (window.google?.accounts?.id) {
+    return Promise.resolve(window.google);
+  }
+  if (googleScriptPromise) {
+    return googleScriptPromise;
+  }
+
+  googleScriptPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${GOOGLE_GSI_SCRIPT_SRC}"]`);
+    if (existing) {
+      existing.addEventListener('load', () => resolve(window.google), { once: true });
+      existing.addEventListener(
+        'error',
+        () => reject(new Error('Failed to load Google Sign-In script.')),
+        { once: true },
+      );
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = GOOGLE_GSI_SCRIPT_SRC;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => {
+      if (window.google?.accounts?.id) {
+        resolve(window.google);
+      } else {
+        reject(new Error('Google Identity Services failed to initialize.'));
+      }
+    };
+    script.onerror = () => {
+      googleScriptPromise = null;
+      reject(new Error('Unable to load Google Identity Services script.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return googleScriptPromise;
+}
+
 /**
- * Reusable Google Sign-In button with official SVG mark and Day 2 / preview chooser support.
+ * Reusable Google Sign-In / Sign-Up button supporting live Google Identity Services
+ * when GOOGLE_CLIENT_ID is configured, and preview chooser mode otherwise.
  */
 export default function GoogleAuthButton({
   label = 'Continue with Google',
@@ -32,24 +84,74 @@ export default function GoogleAuthButton({
   const [customEmail, setCustomEmail] = useState('');
   const [modalError, setModalError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState(null);
+  const [gsiReady, setGsiReady] = useState(false);
+  const gsiContainerRef = useRef(null);
 
-  async function handleGoogleSelect(profile) {
-    setModalError('');
-    setIsLoading(true);
-    try {
-      const result = await onAuthenticate(profile);
-      setModalOpen(false);
-      if (result?.message) {
-        onSuccess?.(result.message);
+  const handleGoogleSelect = useCallback(
+    async (profile) => {
+      setModalError('');
+      setIsLoading(true);
+      try {
+        const result = await onAuthenticate(profile);
+        setModalOpen(false);
+        if (result?.message) {
+          onSuccess?.(result.message);
+        }
+      } catch (err) {
+        const message = err.message || 'Google sign-in failed.';
+        setModalError(message);
+        onError?.(message);
+      } finally {
+        setIsLoading(false);
       }
-    } catch (err) {
-      const message = err.message || 'Google sign-in failed.';
-      setModalError(message);
-      onError?.(message);
-    } finally {
-      setIsLoading(false);
+    },
+    [onAuthenticate, onError, onSuccess],
+  );
+
+  useEffect(() => {
+    if (!IS_BACKEND_AUTH_ENABLED) return undefined;
+
+    let cancelled = false;
+    async function setupGoogleIdentity() {
+      const cfg = await getGoogleAuthConfig();
+      if (cancelled || !cfg?.googleClientId) return;
+      setGoogleClientId(cfg.googleClientId);
+
+      try {
+        const googleObj = await loadGoogleGsiScript();
+        if (cancelled || !googleObj?.accounts?.id || !gsiContainerRef.current) return;
+
+        googleObj.accounts.id.initialize({
+          client_id: cfg.googleClientId,
+          callback: (response) => {
+            if (response?.credential) {
+              handleGoogleSelect({ credential: response.credential });
+            } else {
+              onError?.('Google did not return an ID credential.');
+            }
+          },
+        });
+
+        gsiContainerRef.current.innerHTML = '';
+        googleObj.accounts.id.renderButton(gsiContainerRef.current, {
+          theme: 'outline',
+          size: 'large',
+          shape: 'rectangular',
+          text: label.toLowerCase().includes('up') ? 'signup_with' : 'signin_with',
+          width: gsiContainerRef.current.offsetWidth || 340,
+        });
+        setGsiReady(true);
+      } catch {
+        // Keep fallback button clickable so user gets an actionable setup error message.
+      }
     }
-  }
+
+    setupGoogleIdentity();
+    return () => {
+      cancelled = true;
+    };
+  }, [handleGoogleSelect, label, onError]);
 
   function handleCustomSubmit(event) {
     event.preventDefault();
@@ -75,42 +177,55 @@ export default function GoogleAuthButton({
 
   return (
     <>
-      <button
-        type="button"
-        onClick={handleButtonClick}
-        disabled={disabled || isLoading}
-        className="inline-flex w-full items-center justify-center gap-2.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-300 disabled:cursor-not-allowed disabled:opacity-60"
-      >
-        {isLoading ? (
-          <Loader2 className="h-4 w-4 animate-spin text-slate-600" aria-hidden="true" />
-        ) : (
-          <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              fill="#4285F4"
-              d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65Z"
-            />
-            <path
-              fill="#34A853"
-              d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24Z"
-            />
-            <path
-              fill="#FBBC05"
-              d="M5.28 14.29A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.29v-3.1H1.28a12 12 0 0 0 0 10.78l4-3.1Z"
-            />
-            <path
-              fill="#EA4335"
-              d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1C6.23 6.87 8.88 4.76 12 4.76Z"
-            />
-          </svg>
-        )}
-        <span>{label}</span>
-      </button>
+      {IS_BACKEND_AUTH_ENABLED && googleClientId && (
+        <div
+          ref={gsiContainerRef}
+          className={
+            gsiReady
+              ? `flex w-full justify-center ${disabled || isLoading ? 'pointer-events-none opacity-60' : ''}`
+              : 'hidden'
+          }
+        />
+      )}
+
+      {(!IS_BACKEND_AUTH_ENABLED || !googleClientId || !gsiReady) && (
+        <button
+          type="button"
+          onClick={handleButtonClick}
+          disabled={disabled || isLoading}
+          className="inline-flex w-full items-center justify-center gap-2.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-300 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {isLoading ? (
+            <Loader2 className="h-4 w-4 animate-spin text-slate-600" aria-hidden="true" />
+          ) : (
+            <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65Z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24Z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.28 14.29A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.29v-3.1H1.28a12 12 0 0 0 0 10.78l4-3.1Z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1C6.23 6.87 8.88 4.76 12 4.76Z"
+              />
+            </svg>
+          )}
+          <span>{label}</span>
+        </button>
+      )}
 
       <Modal
         isOpen={modalOpen}
         onClose={isLoading ? () => {} : () => setModalOpen(false)}
-        title="Sign in with Google"
-        subtitle="Frontend preview chooser · Live Google OAuth 2.0 connects on Day 2"
+        title="Sign up or sign in with Google"
+        subtitle="Frontend preview chooser · Enable VITE_ENABLE_BACKEND_AUTH=true & GOOGLE_CLIENT_ID for live Google OAuth 2.0"
         maxWidthClass="max-w-md"
       >
         <div className="space-y-4">

@@ -34,5 +34,7 @@ services:
         sync: false
       - key: CORS_ORIGINS
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
       - key: AUTH_SECRET_KEY
         generateValue: true

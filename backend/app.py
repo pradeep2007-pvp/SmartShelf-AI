@@ -125,8 +125,10 @@ def create_app() -> FastAPI:
         "/docs",
         "/redoc",
         "/openapi.json",
+        "/api/auth/config",
         "/api/auth/register",
         "/api/auth/login",
+        "/api/auth/google",
         "/api/auth/logout",
     }
 

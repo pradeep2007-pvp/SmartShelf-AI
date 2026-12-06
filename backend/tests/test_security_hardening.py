@@ -6,7 +6,9 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -33,8 +35,10 @@ class SmartShelfSecurityHardeningTests(unittest.TestCase):
                 "GROQ_API_KEY",
                 "AUTH_MAX_FAILED_ATTEMPTS",
                 "AUTH_LOCKOUT_SECONDS",
+                "GOOGLE_CLIENT_ID",
             )
         }
+        os.environ.pop("GOOGLE_CLIENT_ID", None)
         self.tmp_dir = Path(tempfile.mkdtemp(prefix="smartshelf_sec_"))
         self.db_path = self.tmp_dir / "sec.db"
 
@@ -338,6 +342,128 @@ class SmartShelfSecurityHardeningTests(unittest.TestCase):
             if re.search(r"gsk_[A-Za-z0-9_-]{12,}", text):
                 leaked.append(str(path))
         self.assertEqual(leaked, [], f"Potential API key literal found in source files: {leaked}")
+
+    # Google Sign-Up / Sign-In verified token flow & validation
+    def test_google_oauth_signup_login_and_token_validation(self) -> None:
+        cfg_off = self.client.get("/api/auth/config")
+        self.assertEqual(cfg_off.status_code, 200)
+        self.assertFalse(cfg_off.json()["google_oauth_enabled"])
+
+        unconfigured = self.client.post(
+            "/api/auth/google",
+            json={"credential": "header.payload.signature_placeholder_token"},
+        )
+        self.assertEqual(unconfigured.status_code, 503)
+        self.assertEqual(unconfigured.json()["error"]["code"], "GOOGLE_AUTH_NOT_CONFIGURED")
+
+        os.environ["GOOGLE_CLIENT_ID"] = "test-google-client-id.apps.googleusercontent.com"
+        get_settings.cache_clear()
+
+        cfg_on = self.client.get("/api/auth/config")
+        self.assertEqual(cfg_on.status_code, 200)
+        self.assertTrue(cfg_on.json()["google_oauth_enabled"])
+        self.assertEqual(
+            cfg_on.json()["google_client_id"],
+            "test-google-client-id.apps.googleusercontent.com",
+        )
+
+        class _FakeResp:
+            def __init__(self, status_code: int, payload: dict) -> None:
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self) -> dict:
+                return self._payload
+
+        future_exp = str(int(time.time()) + 3600)
+
+        # Wrong audience rejected
+        with patch(
+            "services.auth_service.httpx.get",
+            return_value=_FakeResp(
+                200,
+                {
+                    "aud": "wrong-client-id.apps.googleusercontent.com",
+                    "iss": "https://accounts.google.com",
+                    "email": "priya@gmail.com",
+                    "email_verified": "true",
+                    "exp": future_exp,
+                    "name": "Priya Sharma",
+                },
+            ),
+        ):
+            wrong_aud = self.client.post(
+                "/api/auth/google",
+                json={"credential": "header.payload.signature_placeholder_token"},
+            )
+            self.assertEqual(wrong_aud.status_code, 401)
+            self.assertEqual(wrong_aud.json()["error"]["code"], "INVALID_GOOGLE_TOKEN")
+
+        # Unverified email rejected
+        with patch(
+            "services.auth_service.httpx.get",
+            return_value=_FakeResp(
+                200,
+                {
+                    "aud": "test-google-client-id.apps.googleusercontent.com",
+                    "iss": "https://accounts.google.com",
+                    "email": "unverified@gmail.com",
+                    "email_verified": "false",
+                    "exp": future_exp,
+                    "name": "Unverified User",
+                },
+            ),
+        ):
+            unverified = self.client.post(
+                "/api/auth/google",
+                json={"credential": "header.payload.signature_placeholder_token"},
+            )
+            self.assertEqual(unverified.status_code, 401)
+
+        # Valid Google credential registers new user (auth_provider='google') then signs in cleanly
+        valid_claims = {
+            "aud": "test-google-client-id.apps.googleusercontent.com",
+            "iss": "https://accounts.google.com",
+            "email": "Priya.Sharma@gmail.com",
+            "email_verified": "true",
+            "exp": future_exp,
+            "name": "Priya Sharma",
+        }
+        with patch(
+            "services.auth_service.httpx.get",
+            return_value=_FakeResp(200, valid_claims),
+        ):
+            signup = self.client.post(
+                "/api/auth/google",
+                json={"credential": "valid.google.id_token_value"},
+            )
+            self.assertEqual(signup.status_code, 200, signup.text)
+            sdata = signup.json()
+            self.assertTrue(sdata["is_new_user"])
+            self.assertEqual(sdata["user"]["email"], "priya.sharma@gmail.com")
+            self.assertEqual(sdata["user"]["auth_provider"], "google")
+
+            me = self.client.get(
+                "/api/auth/me",
+                headers={"Authorization": f"Bearer {sdata['access_token']}"},
+            )
+            self.assertEqual(me.status_code, 200)
+            self.assertEqual(me.json()["user"]["email"], "priya.sharma@gmail.com")
+
+            # Subsequent login reuses existing account without creating duplicate
+            login_again = self.client.post(
+                "/api/auth/google",
+                json={"credential": "valid.google.id_token_value"},
+            )
+            self.assertEqual(login_again.status_code, 200)
+            self.assertFalse(login_again.json()["is_new_user"])
+
+        # Google-only user cannot log in with an empty/arbitrary password
+        pw_login = self.client.post(
+            "/api/auth/login",
+            json={"email": "priya.sharma@gmail.com", "password": "SomePassword1"},
+        )
+        self.assertEqual(pw_login.status_code, 401)
 
 
 if __name__ == "__main__":

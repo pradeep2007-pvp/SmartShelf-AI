@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 from fastapi import Depends, Request, status
+import httpx
 
 from database import db_transaction
 from utils.config import get_settings
@@ -225,6 +226,144 @@ def authenticate_user(*, email: str, password: str) -> dict[str, Any]:
     token = create_access_token(user)
     security_logger.info("User logged in id=%s email=%s role=%s", user["id"], user["email"], user["role"])
     return {"user": user, "access_token": token, "token_type": "bearer"}
+
+
+GOOGLE_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
+GOOGLE_VALID_ISSUERS = {"accounts.google.com", "https://accounts.google.com"}
+
+
+def verify_google_id_token(credential: str) -> dict[str, Any]:
+    """Verifies a Google Identity Services ID token via Google's tokeninfo endpoint."""
+    settings = get_settings()
+    client_id = settings.google_client_id.strip()
+    if not client_id:
+        raise AppException(
+            message=(
+                "Google Sign-In is not configured on the backend. "
+                "Set GOOGLE_CLIENT_ID in backend/.env."
+            ),
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="GOOGLE_AUTH_NOT_CONFIGURED",
+        )
+
+    try:
+        resp = httpx.get(
+            GOOGLE_TOKENINFO_URL,
+            params={"id_token": credential},
+            timeout=10.0,
+        )
+    except httpx.HTTPError as exc:
+        security_logger.warning("Google tokeninfo network error: %s", exc)
+        raise AppException(
+            message="Unable to verify Google credentials at this time.",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="GOOGLE_VERIFICATION_UNAVAILABLE",
+        ) from exc
+
+    if resp.status_code != 200:
+        raise AppException(
+            message="Invalid or expired Google credential.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_GOOGLE_TOKEN",
+        )
+
+    try:
+        claims = resp.json()
+    except ValueError as exc:
+        raise AppException(
+            message="Malformed response from Google token verification.",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="GOOGLE_VERIFICATION_UNAVAILABLE",
+        ) from exc
+
+    if claims.get("aud") != client_id:
+        security_logger.warning("Google token audience mismatch aud=%s", claims.get("aud"))
+        raise AppException(
+            message="Google token was not issued for this application.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_GOOGLE_TOKEN",
+        )
+
+    if claims.get("iss") not in GOOGLE_VALID_ISSUERS:
+        raise AppException(
+            message="Untrusted Google token issuer.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_GOOGLE_TOKEN",
+        )
+
+    email_verified = str(claims.get("email_verified", "")).lower() == "true"
+    email = str(claims.get("email", "")).strip().lower()
+    if not email_verified or "@" not in email:
+        raise AppException(
+            message="Google account email must be verified.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_GOOGLE_TOKEN",
+        )
+
+    try:
+        exp = int(claims.get("exp", 0))
+    except (TypeError, ValueError):
+        exp = 0
+    if exp <= int(time.time()):
+        raise AppException(
+            message="Google credential has expired.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_GOOGLE_TOKEN",
+        )
+
+    display_name = str(claims.get("name") or email.split("@", 1)[0]).strip()
+    if len(display_name) < 2:
+        display_name = "Google User"
+
+    return {"email": email, "name": display_name}
+
+
+def authenticate_with_google_credential(
+    *,
+    credential: str,
+    role: str = "manager",
+) -> dict[str, Any]:
+    """Verifies Google ID token, creates or loads user in SQLite3, and issues a session token."""
+    profile = verify_google_id_token(credential)
+    normalized_email = profile["email"]
+    display_name = profile["name"]
+    created_new = False
+
+    with db_transaction() as conn:
+        row = conn.execute(
+            "SELECT * FROM Users WHERE LOWER(email) = ?;", (normalized_email,)
+        ).fetchone()
+        if not row:
+            cursor = conn.execute(
+                """
+                INSERT INTO Users (name, email, password_hash, auth_provider, role)
+                VALUES (?, ?, NULL, 'google', ?);
+                """,
+                (display_name, normalized_email, role),
+            )
+            row = conn.execute("SELECT * FROM Users WHERE id = ?;", (cursor.lastrowid,)).fetchone()
+            created_new = True
+        user = _public_user_dict(row)
+
+    token = create_access_token(user)
+    security_logger.info(
+        "Google user %s id=%s email=%s role=%s",
+        "registered" if created_new else "logged in",
+        user["id"],
+        user["email"],
+        user["role"],
+    )
+    return {
+        "user": user,
+        "access_token": token,
+        "token_type": "bearer",
+        "is_new_user": created_new,
+        "message": (
+            "Account created with Google."
+            if created_new
+            else "Signed in with Google."
+        ),
+    }
 
 
 def extract_token_from_request(request: Request) -> str | None:

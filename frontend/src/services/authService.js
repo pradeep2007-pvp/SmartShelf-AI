@@ -14,6 +14,10 @@ const USE_BACKEND_AUTH =
   typeof import.meta !== 'undefined' &&
   import.meta.env?.VITE_ENABLE_BACKEND_AUTH === 'true';
 export const IS_BACKEND_AUTH_ENABLED = IS_API_CONNECTED && USE_BACKEND_AUTH;
+const ENV_GOOGLE_CLIENT_ID =
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_GOOGLE_CLIENT_ID
+    ? import.meta.env.VITE_GOOGLE_CLIENT_ID.trim()
+    : '';
 
 const SESSION_STORAGE_KEY = 'smartshelf_ui_session_preview';
 const ACCOUNTS_STORAGE_KEY = 'smartshelf_ui_accounts_preview';
@@ -186,17 +190,62 @@ export async function loginWithEmail({ email, password }) {
 }
 
 /**
- * Initiates Google OAuth on Day 2 backend when configured, or completes a
- * frontend Google sign-in preview with validated profile fields (no fake OAuth tokens).
- * @param {{ name: string, email: string }} profile
+ * Resolves public Google OAuth configuration from Vite env or backend /api/auth/config.
+ * @returns {Promise<{ googleOAuthEnabled: boolean, googleClientId: string | null }>}
  */
-export async function signInWithGoogle({ name, email }) {
-  if (IS_BACKEND_AUTH_ENABLED && API_BASE_URL) {
-    if (typeof window !== 'undefined') {
-      window.location.assign(`${API_BASE_URL}/api/auth/google`);
-    }
-    return { redirecting: true };
+export async function getGoogleAuthConfig() {
+  if (ENV_GOOGLE_CLIENT_ID) {
+    return {
+      googleOAuthEnabled: true,
+      googleClientId: ENV_GOOGLE_CLIENT_ID,
+    };
   }
+  if (!IS_BACKEND_AUTH_ENABLED || !API_BASE_URL) {
+    return {
+      googleOAuthEnabled: false,
+      googleClientId: null,
+    };
+  }
+  try {
+    const data = await apiRequest('/api/auth/config', { method: 'GET' });
+    return {
+      googleOAuthEnabled: Boolean(data?.google_oauth_enabled && data?.google_client_id),
+      googleClientId: data?.google_client_id || null,
+    };
+  } catch {
+    return {
+      googleOAuthEnabled: false,
+      googleClientId: null,
+    };
+  }
+}
+
+/**
+ * Authenticates or registers a user via a verified Google ID token on the FastAPI backend,
+ * or completes a frontend preview sign-in when backend auth is disabled.
+ * @param {{ credential?: string, role?: string, name?: string, email?: string }} profile
+ */
+export async function signInWithGoogle(profile = {}) {
+  if (IS_BACKEND_AUTH_ENABLED) {
+    const credential = typeof profile?.credential === 'string' ? profile.credential.trim() : '';
+    if (!credential) {
+      throw new Error(
+        'Google OAuth is not configured yet. Set GOOGLE_CLIENT_ID in backend/.env (or VITE_GOOGLE_CLIENT_ID in frontend/.env) to sign up with Google.',
+      );
+    }
+    const data = await apiRequest('/api/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({
+        credential,
+        role: profile.role || 'manager',
+      }),
+    });
+    setStoredAccessToken(data.access_token);
+    saveSessionPreview(data.user);
+    return data;
+  }
+
+  const { name, email } = profile;
 
   const trimmedName = String(name ?? '').trim();
   const normalizedEmail = String(email ?? '').trim().toLowerCase();
