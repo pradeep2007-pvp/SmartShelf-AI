@@ -209,25 +209,19 @@ def create_app() -> FastAPI:
         return response
 
     # CORS configuration
+    
+    # CORS configuration
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origin_list,
-        allow_origin_regex=r"https://smart-shelf-ai(-[a-z0-9-]+)?\.vercel\.app",
+        allow_origins=[
+            *settings.cors_origin_list,
+            "https://smart-shelf-ai-dvkp20071-4821.vercel.app",
+        ],
         allow_credentials=True,
-        allow_methods=[
-            "GET",
-            "POST",
-            "PUT",
-            "PATCH",
-            "DELETE",
-            "OPTIONS",
-        ],
-        allow_headers=[
-            "Authorization",
-            "Content-Type",
-            "Accept",
-        ],
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
+
 
     # Exception handlers
     register_exception_handlers(application)
