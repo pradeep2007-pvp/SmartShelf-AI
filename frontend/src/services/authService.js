@@ -12,7 +12,7 @@ import {
 
 const USE_BACKEND_AUTH =
   typeof import.meta !== 'undefined' &&
-  import.meta.env?.VITE_ENABLE_BACKEND_AUTH === 'true';
+  import.meta.env?.VITE_ENABLE_BACKEND_AUTH !== 'false';
 export const IS_BACKEND_AUTH_ENABLED = IS_API_CONNECTED && USE_BACKEND_AUTH;
 const ENV_GOOGLE_CLIENT_ID =
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_GOOGLE_CLIENT_ID
