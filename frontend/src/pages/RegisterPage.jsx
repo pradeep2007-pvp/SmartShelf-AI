@@ -7,6 +7,7 @@ import FormInput from '../components/auth/FormInput';
 import GoogleAuthButton from '../components/auth/GoogleAuthButton';
 import PasswordField from '../components/auth/PasswordField';
 import { useAuth } from '../hooks/useAuth.js';
+import { warmUpBackend } from '../services/apiClient.js';
 import {
   getPasswordStrength,
   validateRegisterForm,
@@ -37,6 +38,10 @@ export default function RegisterPage() {
   const [formError, setFormError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    warmUpBackend();
+  }, []);
 
   const strength = getPasswordStrength(formValues.password);
 

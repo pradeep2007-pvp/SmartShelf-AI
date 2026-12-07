@@ -62,7 +62,7 @@ export async function apiRequest(path, options = {}) {
     throw new Error('VITE_API_BASE_URL is not configured.');
   }
 
-  const { timeoutMs = 30000, ...fetchOptions } = options;
+  const { timeoutMs = 60000, ...fetchOptions } = options;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer =
     controller && timeoutMs > 0
@@ -107,4 +107,12 @@ export async function apiRequest(path, options = {}) {
     throw new Error(extractErrorMessage(data, response.status));
   }
   return data;
+}
+
+/**
+ * Fires a lightweight non-blocking /health ping to wake sleeping PaaS backends (e.g. Render free tier).
+ */
+export function warmUpBackend() {
+  if (!API_BASE_URL || typeof fetch === 'undefined') return;
+  fetch(`${API_BASE_URL}/health`, { method: 'GET', mode: 'cors' }).catch(() => {});
 }
