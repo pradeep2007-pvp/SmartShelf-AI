@@ -442,3 +442,24 @@ def require_owner_approval_role(request: Request) -> dict[str, Any] | None:
             code="INSUFFICIENT_PERMISSIONS",
         )
     return user
+
+
+def require_strict_owner_user(request: Request) -> dict[str, Any]:
+    """
+    Strictly requires an authenticated 'owner' or 'manager' user regardless of REQUIRE_AUTH.
+    Used for sensitive operations like SQLite database backup & download.
+    """
+    user = require_authenticated_user(request)
+    if user["role"] not in OWNER_ROLES:
+        security_logger.warning(
+            "Forbidden database backup/download attempt path=%s user_id=%s role=%s",
+            request.url.path,
+            user["id"],
+            user["role"],
+        )
+        raise AppException(
+            message="Shop-owner or manager permission required for database backup operations.",
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="INSUFFICIENT_PERMISSIONS",
+        )
+    return user

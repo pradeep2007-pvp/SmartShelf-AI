@@ -28,6 +28,7 @@ build/
 .vercel/
 
 # Private SQLite3 databases & FAISS vector indexes
+database/backups/
 *.db
 *.db-wal
 *.db-shm

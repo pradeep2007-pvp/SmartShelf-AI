@@ -225,6 +225,7 @@ CREATE TABLE IF NOT EXISTS Semantic_Vector_Links (
     source_table TEXT NOT NULL CHECK (
         source_table IN (
             'Products',
+            'Sales',
             'Daily_Inventory_Summaries',
             'Marketing_Campaigns',
             'AI_Recommendations'
