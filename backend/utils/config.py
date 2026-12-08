@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     )
 
     database_url: str = ""
+    turso_database_url: str = ""
+    turso_auth_token: str = ""
 
     # Groq AI
     groq_api_key: str = ""
@@ -77,6 +79,22 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.strip().lower() == "production"
+
+    @property
+    def resolved_turso_url(self) -> str:
+        return self.turso_database_url.strip()
+
+    @property
+    def resolved_turso_token(self) -> str:
+        return self.turso_auth_token.strip()
+
+    @property
+    def is_turso_configured(self) -> bool:
+        return bool(self.resolved_turso_url)
 
     @property
     def resolved_database_url(self) -> str:

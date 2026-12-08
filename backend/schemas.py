@@ -25,6 +25,9 @@ class HealthResponse(BaseModel):
     version: str = Field(..., examples=["0.1.0"])
     environment: str = Field(..., examples=["development"])
     database: str = Field(..., examples=["connected"])
+    database_backend: str = Field(default="sqlite", examples=["turso"])
+    tables_count: int = Field(default=0, examples=[16])
+    database_error: str | None = Field(default=None)
     timestamp: str = Field(..., examples=["2026-12-05T15:30:00Z"])
 
 

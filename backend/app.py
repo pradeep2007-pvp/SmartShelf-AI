@@ -1,19 +1,23 @@
 
 """FastAPI application entry point for SmartShelf AI."""
 
+from contextlib import asynccontextmanager
 import os
+from pathlib import Path
 import secrets
-import sqlite3
 import tempfile
 
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI, Request, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
-from database import init_db, get_sqlite_db_path
+from database import (
+    close_database_connections,
+    create_database_backup,
+    init_db,
+    restore_database_from_sqlite,
+)
 
 from routes.agents import router as agents_router
 from routes.ai import router as ai_router
@@ -33,7 +37,12 @@ from schemas import APIStatusResponse, ErrorResponse
 from services import auth_service
 from services.scheduler_service import alert_scheduler
 from utils.config import get_settings
-from utils.exceptions import AppException, register_exception_handlers
+from utils.exceptions import (
+    AppException,
+    ConflictException,
+    DatabaseException,
+    register_exception_handlers,
+)
 from utils.logging_utils import get_security_logger
 
 
@@ -110,6 +119,7 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         alert_scheduler.stop()
+        close_database_connections()
 
 
 def create_app() -> FastAPI:
@@ -151,6 +161,10 @@ def create_app() -> FastAPI:
         "/api/auth/login",
         "/api/auth/google",
         "/api/auth/logout",
+
+        # Temporary database restore endpoint.
+        # The endpoint independently verifies DATABASE_DOWNLOAD_TOKEN.
+        "/admin/restore-database",
     }
 
     # Authentication and security middleware
@@ -209,8 +223,6 @@ def create_app() -> FastAPI:
         return response
 
     # CORS configuration
-    
-    # CORS configuration
     application.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -221,7 +233,6 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
 
     # Exception handlers
     register_exception_handlers(application)
@@ -257,7 +268,6 @@ def create_app() -> FastAPI:
     def download_database(
         x_download_token: str = Header(default=""),
     ):
-
         expected_token = os.getenv(
             "DATABASE_DOWNLOAD_TOKEN",
             "",
@@ -272,44 +282,15 @@ def create_app() -> FastAPI:
                 detail="Not found",
             )
 
-        db_path = get_sqlite_db_path()
         temp_path = None
-
         try:
-
-            if not db_path.is_file():
-                raise HTTPException(
-                    status_code=404,
-                    detail="Database file not found",
-                )
-
-            # Create temporary backup file
             with tempfile.NamedTemporaryFile(
                 suffix=".db",
                 delete=False,
             ) as temp:
                 temp_path = temp.name
 
-            # Open source database in read-only mode
-            source = sqlite3.connect(
-                f"{db_path.as_uri()}?mode=ro",
-                uri=True,
-                timeout=30,
-            )
-
-            try:
-
-                destination = sqlite3.connect(temp_path)
-
-                try:
-                    # Consistent SQLite backup
-                    source.backup(destination)
-
-                finally:
-                    destination.close()
-
-            finally:
-                source.close()
+            create_database_backup(destination_path=Path(temp_path))
 
             return FileResponse(
                 path=temp_path,
@@ -327,7 +308,6 @@ def create_app() -> FastAPI:
             raise
 
         except Exception as exc:
-
             if temp_path and os.path.exists(temp_path):
                 os.remove(temp_path)
 
@@ -341,6 +321,96 @@ def create_app() -> FastAPI:
                 detail="Database backup failed",
             )
 
+    # --------------------------------------------------
+    # TEMPORARY SQLITE DATABASE RESTORE ENDPOINT
+    # --------------------------------------------------
+
+    @application.post(
+        "/admin/restore-database",
+        include_in_schema=False,
+    )
+    async def restore_database(
+        request: Request,
+        x_download_token: str = Header(default=""),
+    ):
+        """Restores a verified SQLite backup into an empty database."""
+
+        expected_token = os.getenv(
+            "DATABASE_DOWNLOAD_TOKEN",
+            "",
+        )
+
+        if not expected_token or not secrets.compare_digest(
+            x_download_token,
+            expected_token,
+        ):
+            raise HTTPException(
+                status_code=404,
+                detail="Not found",
+            )
+
+        temp_path = None
+        try:
+            content_length = request.headers.get("content-length")
+            if content_length:
+                try:
+                    if int(content_length) > 10 * 1024 * 1024:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="Database file is too large",
+                        )
+                except ValueError:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Invalid content length",
+                    )
+
+            data = await request.body()
+            if not data or len(data) > 10 * 1024 * 1024:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid database file size",
+                )
+
+            with tempfile.NamedTemporaryFile(
+                suffix=".db",
+                delete=False,
+            ) as temp:
+                temp.write(data)
+                temp.flush()
+                os.fsync(temp.fileno())
+                temp_path = temp.name
+
+            return restore_database_from_sqlite(Path(temp_path))
+
+        except HTTPException:
+            raise
+
+        except ConflictException as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=exc.message,
+            ) from exc
+
+        except DatabaseException as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=exc.message,
+            ) from exc
+
+        except Exception:
+            security_logger.exception("Database restore failed")
+            raise HTTPException(
+                status_code=500,
+                detail="Database restore failed",
+            )
+
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                os.remove(temp_path)
+
+    # --------------------------------------------------
+    # END TEMPORARY SQLITE DATABASE RESTORE ENDPOINT
     # --------------------------------------------------
 
     # Root API endpoint

@@ -9,7 +9,8 @@ from utils.config import get_settings
 _SECRET_PATTERNS = (
     re.compile(r"gsk_[A-Za-z0-9_-]{8,}"),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._-]{8,}"),
-    re.compile(r"(?i)(groq_api_key|api_key|authorization)\s*[=:]\s*['\"]?[^\s,'\";]+"),
+    re.compile(r"(?i)(groq_api_key|turso_auth_token|auth_token|api_key|authorization)\s*[=:]\s*['\"]?[^\s,'\";]+"),
+    re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{5,})?"),
 )
 
 
@@ -19,10 +20,15 @@ def redact_secrets(text: str, extra_secrets: Iterable[str] = ()) -> str:
         return ""
     sanitized = str(text)
 
-    configured_key = get_settings().resolved_groq_api_key
+    settings = get_settings()
     candidates = list(extra_secrets)
-    if configured_key and len(configured_key) >= 6:
-        candidates.append(configured_key)
+    for secret_val in (
+        settings.resolved_groq_api_key,
+        settings.resolved_turso_token,
+        settings.auth_secret_key,
+    ):
+        if secret_val and len(secret_val) >= 6:
+            candidates.append(secret_val)
 
     for secret in candidates:
         if secret and secret in sanitized:
@@ -31,6 +37,7 @@ def redact_secrets(text: str, extra_secrets: Iterable[str] = ()) -> str:
     sanitized = _SECRET_PATTERNS[0].sub("gsk_[REDACTED]", sanitized)
     sanitized = _SECRET_PATTERNS[1].sub(r"\1[REDACTED]", sanitized)
     sanitized = _SECRET_PATTERNS[2].sub(r"\1=[REDACTED]", sanitized)
+    sanitized = _SECRET_PATTERNS[3].sub("[REDACTED_JWT]", sanitized)
     return sanitized
 
 

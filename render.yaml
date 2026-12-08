@@ -20,8 +20,10 @@ services:
         value: "false"
       - key: REQUIRE_AUTH
         value: "true"
-      - key: DATABASE_URL
-        value: sqlite:////var/data/smartshelf.db
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
       - key: SEMANTIC_INDEX_PATH
         value: /var/data/semantic.faiss
       - key: SEMANTIC_RETRIEVAL_ENABLED

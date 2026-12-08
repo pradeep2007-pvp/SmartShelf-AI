@@ -4,7 +4,12 @@ from datetime import date, datetime, timezone
 import sqlite3
 from typing import Any
 
-from database import db_transaction, list_database_tables
+from database import (
+    REQUIRED_TABLES,
+    db_transaction,
+    get_database_backend,
+    list_database_tables,
+)
 from schemas import (
     AIRecommendationCreate,
     ApprovalUpdate,
@@ -20,14 +25,21 @@ def _rows_to_dicts(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
 
 
 def get_schema_summary() -> dict[str, Any]:
-    """Returns initialized SQLite3 table names and row counts safely."""
+    """Returns initialized database table names, backend type, and row counts safely."""
+    backend = get_database_backend()
     tables = [t for t in list_database_tables() if t.replace("_", "").isalnum()]
     counts: dict[str, int] = {}
     with db_transaction() as conn:
         for table in tables:
             row = conn.execute(f'SELECT COUNT(*) AS cnt FROM "{table}";').fetchone()
             counts[table] = int(row["cnt"])
-    return {"tables": tables, "row_counts": counts}
+    missing = [t for t in REQUIRED_TABLES if t not in set(tables)]
+    return {
+        "database_backend": backend,
+        "tables": tables,
+        "row_counts": counts,
+        "missing_tables": missing,
+    }
 
 
 def create_supplier(payload: SupplierCreate) -> dict[str, Any]:

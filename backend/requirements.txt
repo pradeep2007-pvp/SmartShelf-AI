@@ -4,6 +4,7 @@ uvicorn[standard]>=0.32.0
 gunicorn>=23.0.0; platform_system != "Windows"
 
 sqlalchemy>=2.0.36
+libsql>=0.1.11
 pydantic>=2.9.0
 pydantic-settings>=2.6.0
 python-dotenv>=1.0.1

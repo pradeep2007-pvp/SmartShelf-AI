@@ -11,8 +11,8 @@ from typing import Any
 
 import numpy as np
 
-from database import db_transaction, get_sqlite_db_path
-from utils.config import get_settings
+from database import db_transaction, get_sqlite_db_path, is_turso_database
+from utils.config import PROJECT_ROOT, get_settings
 from utils.exceptions import AppException
 from utils.logging_utils import get_groq_logger
 
@@ -202,6 +202,10 @@ class SemanticRetrievalService:
             path = Path(settings.semantic_index_path.strip())
             path.parent.mkdir(parents=True, exist_ok=True)
             return path
+        if is_turso_database():
+            base_dir = (PROJECT_ROOT / "database").resolve()
+            base_dir.mkdir(parents=True, exist_ok=True)
+            return base_dir / "smartshelf.faiss"
         db_path = get_sqlite_db_path()
         return db_path.with_suffix(".faiss")
 
@@ -211,6 +215,8 @@ class SemanticRetrievalService:
         if raw:
             p = Path(raw)
             chroma_dir = p.with_name(f"{p.stem}_chroma") if p.suffix.lower() == ".faiss" else p
+        elif is_turso_database():
+            chroma_dir = (PROJECT_ROOT / "database" / "smartshelf_chroma").resolve()
         else:
             db_path = get_sqlite_db_path()
             chroma_dir = db_path.with_name(f"{db_path.stem}_chroma")

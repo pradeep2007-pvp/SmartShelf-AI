@@ -36,6 +36,7 @@ def backup_database_endpoint(
     info = create_database_backup()
     return {
         "status": info["status"],
+        "backend": info["backend"],
         "source_database": info["source_database"],
         "backup_filename": info["backup_filename"],
         "size_bytes": info["size_bytes"],
