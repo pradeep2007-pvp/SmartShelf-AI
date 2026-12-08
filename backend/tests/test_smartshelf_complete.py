@@ -250,7 +250,18 @@ class SmartShelfCompleteBackendTests(unittest.TestCase):
             json={"include_ai": False, "create_draft_campaigns": True, "trigger": "restart_test"},
         )
         self.assertEqual(wf.status_code, 200, wf.text)
-        run_id = wf.json()["workflow_run_id"]
+        wf_body = wf.json()
+        run_id = wf_body["workflow_run_id"]
+        job_id = wf_body["job_id"]
+        self.assertEqual(wf_body["status"], "queued")
+
+        import time as _time
+        for _ in range(80):
+            poll = self.client.get(f"/api/workflow/status/{job_id}").json()
+            if poll["status"] in ("completed", "partially_completed", "failed"):
+                break
+            _time.sleep(0.05)
+        self.assertEqual(poll["status"], "completed")
 
         # Simulate server shutdown & cold restart on the exact same SQLite database
         self.client.__exit__(None, None, None)

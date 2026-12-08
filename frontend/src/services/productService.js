@@ -26,7 +26,9 @@ export function mapApiProduct(raw) {
     name: raw.name,
     barcode: raw.barcode,
     category: raw.category,
+    unit: raw.unit ?? 'Units',
     aisle: raw.aisle ?? 'Unassigned',
+    supplierId: raw.supplier_id ?? null,
     description: raw.description ?? '',
     costPrice: Number(raw.purchase_cost ?? raw.cost_price ?? raw.costPrice ?? 0),
     sellingPrice: Number(raw.selling_price ?? raw.sellingPrice ?? 0),
@@ -40,18 +42,30 @@ export function mapApiProduct(raw) {
   };
 }
 
-function toPythonApiBody(payload) {
-  return {
+function toPythonApiBody(payload, { includeInitialStock = false } = {}) {
+  const body = {
     sku: payload.sku,
     name: payload.name,
     barcode: payload.barcode,
     category: payload.category,
+    unit: payload.unit || 'Units',
     description: payload.description ?? '',
     aisle: payload.aisle,
+    supplier_id: payload.supplierId || null,
     purchase_cost: payload.costPrice,
     selling_price: payload.sellingPrice,
     low_stock_threshold: payload.lowStockThreshold,
   };
+  if (includeInitialStock) {
+    body.initial_quantity = Number(payload.quantity || 0);
+    if (payload.expiryDate) {
+      body.expiry_date = payload.expiryDate;
+    }
+    if (!body.supplier_id && payload.supplierName) {
+      body.supplier_name = payload.supplierName;
+    }
+  }
+  return body;
 }
 
 /**
@@ -87,25 +101,8 @@ export async function createProduct(formValues) {
   if (IS_API_CONNECTED) {
     const created = await apiRequest('/api/products', {
       method: 'POST',
-      body: JSON.stringify(toPythonApiBody(payload)),
+      body: JSON.stringify(toPythonApiBody(payload, { includeInitialStock: true })),
     });
-
-    if (payload.quantity > 0 && payload.expiryDate) {
-      await apiRequest('/api/batches', {
-        method: 'POST',
-        body: JSON.stringify({
-          batch_number: `INIT-${payload.sku}-${Date.now().toString().slice(-4)}`,
-          product_id: created.id,
-          manufacturing_date: getLocalIsoDate(0),
-          expiry_date: payload.expiryDate,
-          quantity: payload.quantity,
-          purchase_cost: payload.costPrice,
-        }),
-      });
-      const refreshed = await apiRequest(`/api/products/${created.id}`);
-      return mapApiProduct(refreshed);
-    }
-
     return mapApiProduct(created);
   }
 

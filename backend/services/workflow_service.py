@@ -4,19 +4,86 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 import json
 import sqlite3
+import threading
 import time
 from typing import Any
 import uuid
 
-from database import db_transaction
+from database import db_transaction, get_database_backend
 from schemas import ApprovalUpdate
 from services import agent_dispatch_service, sqlite_service
 from services.semantic_service import semantic_service
 from utils.config import get_settings
-from utils.exceptions import AppException, NotFoundException
+from utils.exceptions import AppException, ConflictException, NotFoundException
 from utils.logging_utils import get_groq_logger
 
 logger = get_groq_logger()
+
+_JOB_LOCK = threading.Lock()
+_ACTIVE_WORKERS: dict[str, threading.Thread] = {}
+
+PIPELINE_STAGE_DEFINITIONS: tuple[dict[str, Any], ...] = (
+    {
+        "stage_number": 1,
+        "stage_key": "sqlite_inventory_data",
+        "stage_name": "SQLite / Turso Inventory Data",
+        "agent_name": "DatabaseRepository",
+    },
+    {
+        "stage_number": 2,
+        "stage_key": "inventory_monitoring",
+        "stage_name": "Inventory Monitoring",
+        "agent_name": "InventoryMonitoringAgent",
+    },
+    {
+        "stage_number": 3,
+        "stage_key": "expiry_prediction",
+        "stage_name": "Expiry Prediction",
+        "agent_name": "ExpiryPredictionAgent",
+    },
+    {
+        "stage_number": 4,
+        "stage_key": "alert_generation",
+        "stage_name": "Alert Generation",
+        "agent_name": "AlertAgent",
+    },
+    {
+        "stage_number": 5,
+        "stage_key": "stock_rotation",
+        "stage_name": "FEFO Stock Rotation",
+        "agent_name": "StockRotationAgent",
+    },
+    {
+        "stage_number": 6,
+        "stage_key": "inventory_insights",
+        "stage_name": "Inventory Insights",
+        "agent_name": "InventoryInsightsAgent",
+    },
+    {
+        "stage_number": 7,
+        "stage_key": "product_relationship_analysis",
+        "stage_name": "Product Relationship Analysis",
+        "agent_name": "SalesMarketingAgent(Relationships)",
+    },
+    {
+        "stage_number": 8,
+        "stage_key": "profit_optimization",
+        "stage_name": "Profit Optimization & Marketing",
+        "agent_name": "SalesMarketingAgent",
+    },
+    {
+        "stage_number": 9,
+        "stage_key": "prevention_recommendations",
+        "stage_name": "Prevention Recommendations",
+        "agent_name": "PreventionStrategiesAgent",
+    },
+    {
+        "stage_number": 10,
+        "stage_key": "shop_owner_approval",
+        "stage_name": "Shop-Owner Approval Gate",
+        "agent_name": "ApprovalGovernanceService",
+    },
+)
 
 
 def _ensure_workflow_log_tables(conn: sqlite3.Connection) -> None:
@@ -60,11 +127,65 @@ def _ensure_workflow_log_tables(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS Workflow_Jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'queued' CHECK (
+                status IN ('queued', 'running', 'completed', 'partially_completed', 'failed', 'cancelled')
+            ),
+            trigger TEXT NOT NULL DEFAULT 'manual',
+            include_ai INTEGER NOT NULL DEFAULT 1 CHECK (include_ai IN (0, 1)),
+            create_draft_campaigns INTEGER NOT NULL DEFAULT 1 CHECK (create_draft_campaigns IN (0, 1)),
+            total_stages INTEGER NOT NULL DEFAULT 10 CHECK (total_stages >= 1),
+            completed_stages INTEGER NOT NULL DEFAULT 0 CHECK (completed_stages >= 0),
+            failed_stages INTEGER NOT NULL DEFAULT 0 CHECK (failed_stages >= 0),
+            current_stage TEXT NOT NULL DEFAULT '',
+            progress_percentage INTEGER NOT NULL DEFAULT 0 CHECK (progress_percentage >= 0 AND progress_percentage <= 100),
+            params_json TEXT NOT NULL DEFAULT '{}',
+            summary_json TEXT NOT NULL DEFAULT '{}',
+            module_outputs_json TEXT NOT NULL DEFAULT '{}',
+            workflow_run_id INTEGER,
+            started_at TEXT,
+            completed_at TEXT,
+            error_message TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (workflow_run_id) REFERENCES Workflow_Execution_Logs(id) ON DELETE SET NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS Workflow_Job_Stages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            stage_number INTEGER NOT NULL CHECK (stage_number >= 1),
+            stage_key TEXT NOT NULL,
+            stage_name TEXT NOT NULL,
+            agent_name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (
+                status IN ('pending', 'running', 'completed', 'failed', 'skipped')
+            ),
+            started_at TEXT,
+            completed_at TEXT,
+            execution_time REAL NOT NULL DEFAULT 0.0,
+            result_summary TEXT NOT NULL DEFAULT '',
+            metrics_json TEXT NOT NULL DEFAULT '{}',
+            error_message TEXT NOT NULL DEFAULT '',
+            UNIQUE (job_id, stage_number),
+            FOREIGN KEY (job_id) REFERENCES Workflow_Jobs(job_id) ON DELETE CASCADE
+        );
+        """
+    )
 
 
 def _fetch_sqlite_baseline() -> dict[str, Any]:
+    backend = get_database_backend()
     with db_transaction() as conn:
         counts = {
+            "database_backend": backend,
             "products": int(conn.execute("SELECT COUNT(*) FROM Products;").fetchone()[0]),
             "batches": int(conn.execute("SELECT COUNT(*) FROM Batches;").fetchone()[0]),
             "active_batches": int(
@@ -726,6 +847,7 @@ def get_workflow_status(*, limit: int = 10) -> dict[str, Any]:
 
     return {
         "latest_run": runs[0] if runs else None,
+        "latest_job": get_latest_workflow_job(include_approval_queue=False).get("job"),
         "execution_history": runs,
         "approval_queue": _fetch_owner_approval_queue(),
         "architecture": {
@@ -733,6 +855,895 @@ def get_workflow_status(*, limit: int = 10) -> dict[str, Any]:
             "direct_agent_to_agent_imports": 0,
             "auto_modify_disabled": True,
         },
+    }
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _serialize_workflow_job(
+    conn: Any,
+    job_row: Any,
+    *,
+    include_module_outputs: bool = True,
+    include_approval_queue: bool = True,
+) -> dict[str, Any]:
+    jid = str(job_row["job_id"])
+    stage_rows = conn.execute(
+        """
+        SELECT * FROM Workflow_Job_Stages
+        WHERE job_id = ?
+        ORDER BY stage_number ASC, id ASC;
+        """,
+        (jid,),
+    ).fetchall()
+
+    stages: list[dict[str, Any]] = []
+    for sr in stage_rows:
+        sd = dict(sr)
+        try:
+            metrics = json.loads(sd.pop("metrics_json", "{}") or "{}")
+        except json.JSONDecodeError:
+            metrics = {}
+        sd["step_order"] = sd["stage_number"]
+        sd["stage_label"] = sd["stage_name"]
+        sd["duration_ms"] = round(float(sd.get("execution_time") or 0.0) * 1000.0, 2)
+        sd["metrics"] = metrics
+        sd["error"] = sd.get("error_message") or None
+        stages.append(sd)
+
+    try:
+        summary = json.loads(job_row["summary_json"] or "{}")
+    except json.JSONDecodeError:
+        summary = {}
+
+    module_outputs: dict[str, Any] = {}
+    if include_module_outputs:
+        try:
+            module_outputs = json.loads(job_row["module_outputs_json"] or "{}")
+        except json.JSONDecodeError:
+            module_outputs = {}
+
+    payload: dict[str, Any] = {
+        "id": int(job_row["id"]),
+        "job_id": jid,
+        "workflow_run_id": job_row["workflow_run_id"],
+        "status": job_row["status"],
+        "trigger": job_row["trigger"],
+        "include_ai": bool(job_row["include_ai"]),
+        "create_draft_campaigns": bool(job_row["create_draft_campaigns"]),
+        "total_stages": int(job_row["total_stages"]),
+        "completed_stages": int(job_row["completed_stages"]),
+        "failed_stages": int(job_row["failed_stages"]),
+        "current_stage": job_row["current_stage"] or "",
+        "progress_percentage": int(job_row["progress_percentage"] or 0),
+        "started_at": job_row["started_at"],
+        "completed_at": job_row["completed_at"],
+        "error_message": job_row["error_message"] or "",
+        "created_at": job_row["created_at"],
+        "updated_at": job_row["updated_at"],
+        "summary": summary,
+        "stages": stages,
+    }
+    if include_module_outputs:
+        payload["module_outputs"] = module_outputs
+    if include_approval_queue:
+        payload["approval_queue"] = _fetch_owner_approval_queue()
+    return payload
+
+
+def recover_stale_workflow_jobs() -> int:
+    """Marks orphaned queued/running background jobs as failed after an unexpected server restart."""
+    recovered = 0
+    now_iso = _utc_now_iso()
+    with _JOB_LOCK:
+        with db_transaction() as conn:
+            _ensure_workflow_log_tables(conn)
+            stale_rows = conn.execute(
+                "SELECT id, job_id, workflow_run_id FROM Workflow_Jobs WHERE status IN ('queued', 'running');"
+            ).fetchall()
+            for row in stale_rows:
+                jid = str(row["job_id"])
+                worker = _ACTIVE_WORKERS.get(jid)
+                if worker is not None and worker.is_alive():
+                    continue
+                msg = "Workflow interrupted due to server restart before completion. You can retry unfinished stages."
+                conn.execute(
+                    """
+                    UPDATE Workflow_Jobs
+                    SET status = 'failed',
+                        error_message = ?,
+                        completed_at = COALESCE(completed_at, ?),
+                        updated_at = datetime('now')
+                    WHERE job_id = ?;
+                    """,
+                    (msg, now_iso, jid),
+                )
+                conn.execute(
+                    """
+                    UPDATE Workflow_Job_Stages
+                    SET status = 'failed',
+                        error_message = 'Interrupted by server restart.',
+                        completed_at = COALESCE(completed_at, ?)
+                    WHERE job_id = ? AND status = 'running';
+                    """,
+                    (now_iso, jid),
+                )
+                if row["workflow_run_id"] is not None:
+                    conn.execute(
+                        """
+                        UPDATE Workflow_Execution_Logs
+                        SET status = 'failed',
+                            error_message = ?,
+                            completed_at = COALESCE(completed_at, datetime('now'))
+                        WHERE id = ? AND status = 'running';
+                        """,
+                        (msg, int(row["workflow_run_id"])),
+                    )
+                recovered += 1
+    if recovered:
+        logger.warning("Recovered %d interrupted workflow background job(s) after restart.", recovered)
+    return recovered
+
+
+def _run_background_stage_action(
+    *,
+    stage_key: str,
+    params: dict[str, Any],
+    outputs: dict[str, Any],
+    overrides: dict[str, Callable[[], dict[str, Any]]],
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """Executes one stage reusing existing agent functions and upstream cached stage outputs."""
+    include_ai = bool(params.get("include_ai", True))
+    create_drafts = bool(params.get("create_draft_campaigns", True))
+    lookback_days = int(params.get("lookback_days", 30))
+    excess_multiplier = int(params.get("excess_multiplier", 4))
+    default_campaign_cost = float(params.get("default_campaign_cost", 3.0))
+    trigger = str(params.get("trigger", "manual"))
+
+    if stage_key == "sqlite_inventory_data":
+        out = overrides.get(stage_key, _fetch_sqlite_baseline)()
+        outputs["baseline"] = out
+        summary = f"{out.get('products', 0)} products, {out.get('active_batches', 0)} active batches ({out.get('database_backend', 'db')})"
+        return out, out, summary
+
+    if stage_key == "inventory_monitoring":
+        out = overrides.get(
+            stage_key,
+            lambda: agent_dispatch_service.run_inventory_monitoring(
+                include_ai_explanation=include_ai,
+                excess_multiplier=excess_multiplier,
+            ),
+        )()
+        outputs["inventory_monitoring"] = out
+        metrics = {
+            "health_score": out["summary"]["health_score"],
+            "low_stock_count": out["summary"]["low_stock_count"],
+            "excess_stock_count": out["summary"]["excess_stock_count"],
+            "multi_batch_count": out["summary"]["multi_batch_count"],
+            "explanation_source": out.get("explanation_source", "python_rules"),
+        }
+        summary = f"Health {metrics['health_score']}% · {metrics['low_stock_count']} low-stock, {metrics['excess_stock_count']} excess"
+        return out, metrics, summary
+
+    if stage_key == "expiry_prediction":
+        out = overrides.get(
+            stage_key,
+            lambda: agent_dispatch_service.run_expiry_prediction(
+                include_ai_explanation=include_ai,
+                lookback_days=lookback_days,
+            ),
+        )()
+        outputs["expiry_prediction"] = out
+        metrics = {
+            "batches_evaluated": len(out.get("predictions", [])),
+            "estimated_unsold_units": out["summary"]["estimated_total_unsold_units"],
+            "estimated_wastage_cost": out["summary"]["estimated_total_wastage_cost"],
+            "explanation_source": out.get("explanation_source", "python_rules"),
+        }
+        summary = f"{metrics['batches_evaluated']} batches · ₹{metrics['estimated_wastage_cost']} wastage exposure"
+        return out, metrics, summary
+
+    if stage_key == "alert_generation":
+        out = overrides.get(
+            stage_key,
+            lambda: agent_dispatch_service.run_alert_generation(trigger=f"workflow:{trigger}"),
+        )()
+        outputs["alert_generation"] = out
+        metrics = out["alert_counts"]
+        summary = f"{metrics.get('active', 0)} active alert(s) generated"
+        return out, metrics, summary
+
+    if stage_key == "stock_rotation":
+        out = overrides.get(
+            stage_key,
+            lambda: agent_dispatch_service.run_stock_rotation(include_ai_explanation=False),
+        )()
+        outputs["stock_rotation"] = out
+        metrics = {
+            "sellable_queue_count": out["summary"]["sellable_batches_count"],
+            "immediate_attention_count": out["summary"]["immediate_attention_count"],
+            "expired_excluded_count": out["summary"]["expired_excluded_count"],
+        }
+        summary = f"{metrics['sellable_queue_count']} FEFO batch(es); {metrics['expired_excluded_count']} expired excluded"
+        return out, metrics, summary
+
+    if stage_key == "inventory_insights":
+        out = overrides.get(
+            stage_key,
+            lambda: agent_dispatch_service.run_inventory_insights(
+                include_ai_explanation=False,
+                lookback_days=lookback_days,
+            ),
+        )()
+        outputs["inventory_insights"] = out
+        metrics = {
+            "category_count": len(out.get("categories", [])),
+            "fast_movers": len(out.get("fast_moving_products", [])),
+            "slow_movers": len(out.get("slow_moving_products", [])),
+            "shortages": len(out.get("stock_shortages", [])),
+        }
+        summary = f"{metrics['category_count']} categories, {metrics['fast_movers']} fast movers, {metrics['slow_movers']} slow movers"
+        return out, metrics, summary
+
+    if stage_key == "product_relationship_analysis":
+        pred_report = outputs.get("expiry_prediction")
+        out = overrides.get(
+            stage_key,
+            lambda: agent_dispatch_service.run_product_relationship_analysis(
+                expiry_report=pred_report
+            ),
+        )()
+        outputs["product_relationship_analysis"] = out
+        metrics = {
+            "total_relationships": out.get("total_relationships", 0),
+            "co_purchase_pairs": out.get("co_purchase_pairs", 0),
+        }
+        summary = f"{metrics['total_relationships']} relationship(s), {metrics['co_purchase_pairs']} co-purchase pair(s)"
+        return out, metrics, summary
+
+    if stage_key == "profit_optimization":
+        pred_report = outputs.get("expiry_prediction")
+        inv_report = outputs.get("inventory_monitoring")
+        rel_report = outputs.get("product_relationship_analysis")
+        out = overrides.get(
+            stage_key,
+            lambda: agent_dispatch_service.run_sales_marketing(
+                include_ai_explanation=include_ai,
+                create_draft_campaigns=create_drafts,
+                default_campaign_cost=default_campaign_cost,
+                expiry_report=pred_report,
+                inventory_report=inv_report,
+                precomputed_relationships=(
+                    rel_report.get("relationships") if rel_report else None
+                ),
+            ),
+        )()
+        outputs["sales_marketing"] = out
+        metrics = {
+            "batches_optimized": len(out.get("profit_optimizations", [])),
+            "drafts_created": out.get("drafts_created", 0),
+            "relationships_analyzed": len(out.get("product_relationships", [])),
+            "explanation_source": out.get("explanation_source", "python_rules"),
+        }
+        summary = f"{metrics['batches_optimized']} optimized, {metrics['drafts_created']} draft campaign(s)"
+        return out, metrics, summary
+
+    if stage_key == "prevention_recommendations":
+        out = overrides.get(
+            stage_key,
+            lambda: agent_dispatch_service.run_prevention_strategies(
+                include_ai_explanation=include_ai,
+                stage_reports=outputs,
+            ),
+        )()
+        outputs["prevention_strategies"] = out
+        metrics = {
+            "total_recommendations": out["summary"]["total_recommendations"],
+            "pending_count": out["summary"]["pending_count"],
+            "explanation_source": out.get("explanation_source", "python_rules"),
+        }
+        summary = f"{metrics['total_recommendations']} strategy recommendation(s) ({metrics['pending_count']} pending approval)"
+        return out, metrics, summary
+
+    # Stage 10: Shop-Owner Approval Gate (advisory-only; never auto-modifies prices/stock)
+    def _approval_gate() -> dict[str, Any]:
+        if get_settings().semantic_retrieval_enabled:
+            try:
+                semantic_service.sync_index(force_rebuild=False)
+            except Exception as exc:
+                logger.debug("Workflow semantic sync skipped cleanly: %s", exc)
+        return _fetch_owner_approval_queue()
+
+    out = overrides.get(stage_key, _approval_gate)()
+    metrics = {
+        "pending_recommendations": out["recommendations_summary"]["pending"],
+        "pending_campaigns": out["campaigns_summary"]["pending"],
+        "auto_modify_disabled": True,
+    }
+    summary = f"{metrics['pending_recommendations']} pending recommendations, {metrics['pending_campaigns']} pending campaigns"
+    return out, metrics, summary
+
+
+def _execute_workflow_job_worker(
+    job_id: str,
+    *,
+    retry_failed_only: bool = False,
+    stage_overrides: dict[str, Callable[[], dict[str, Any]]] | None = None,
+) -> None:
+    """Background worker executing stages sequentially with real-time persisted DB progress."""
+    overrides = stage_overrides or {}
+    pipeline_start = time.perf_counter()
+
+    try:
+        with db_transaction() as conn:
+            job_row = conn.execute(
+                "SELECT * FROM Workflow_Jobs WHERE job_id = ?;",
+                (job_id,),
+            ).fetchone()
+            if not job_row:
+                return
+            params = json.loads(job_row["params_json"] or "{}")
+            outputs = json.loads(job_row["module_outputs_json"] or "{}")
+            workflow_run_id = job_row["workflow_run_id"]
+            fail_fast = bool(params.get("fail_fast", False))
+
+            stage_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM Workflow_Job_Stages WHERE job_id = ? ORDER BY stage_number ASC;",
+                    (job_id,),
+                ).fetchall()
+            ]
+
+            conn.execute(
+                """
+                UPDATE Workflow_Jobs
+                SET status = 'running',
+                    started_at = COALESCE(started_at, ?),
+                    completed_at = NULL,
+                    error_message = '',
+                    updated_at = datetime('now')
+                WHERE job_id = ?;
+                """,
+                (_utc_now_iso(), job_id),
+            )
+
+        aborted_fail_fast = False
+        for idx, srow in enumerate(stage_rows):
+            snum = int(srow["stage_number"])
+            skey = srow["stage_key"]
+            sname = srow["stage_name"]
+            agent_name = srow["agent_name"]
+
+            if retry_failed_only and srow["status"] == "completed":
+                continue
+
+            if aborted_fail_fast:
+                with db_transaction() as conn:
+                    conn.execute(
+                        """
+                        UPDATE Workflow_Job_Stages
+                        SET status = 'skipped',
+                            error_message = 'Skipped due to earlier fail_fast failure.'
+                        WHERE job_id = ? AND stage_number = ?;
+                        """,
+                        (job_id, snum),
+                    )
+                continue
+
+            stage_start_perf = time.perf_counter()
+            stage_start_iso = _utc_now_iso()
+            with db_transaction() as conn:
+                conn.execute(
+                    """
+                    UPDATE Workflow_Jobs
+                    SET current_stage = ?,
+                        updated_at = datetime('now')
+                    WHERE job_id = ?;
+                    """,
+                    (sname, job_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE Workflow_Job_Stages
+                    SET status = 'running',
+                        started_at = ?,
+                        completed_at = NULL,
+                        error_message = ''
+                    WHERE job_id = ? AND stage_number = ?;
+                    """,
+                    (stage_start_iso, job_id, snum),
+                )
+
+            try:
+                _out, metrics, result_summary = _run_background_stage_action(
+                    stage_key=skey,
+                    params=params,
+                    outputs=outputs,
+                    overrides=overrides,
+                )
+                elapsed_sec = round(time.perf_counter() - stage_start_perf, 3)
+                elapsed_ms = round(elapsed_sec * 1000.0, 2)
+                done_iso = _utc_now_iso()
+
+                with db_transaction() as conn:
+                    conn.execute(
+                        """
+                        UPDATE Workflow_Job_Stages
+                        SET status = 'completed',
+                            completed_at = ?,
+                            execution_time = ?,
+                            result_summary = ?,
+                            metrics_json = ?,
+                            error_message = ''
+                        WHERE job_id = ? AND stage_number = ?;
+                        """,
+                        (done_iso, elapsed_sec, result_summary, json.dumps(metrics), job_id, snum),
+                    )
+                    if workflow_run_id is not None:
+                        conn.execute(
+                            """
+                            INSERT INTO Workflow_Stage_Logs (
+                                workflow_run_id, step_order, stage_key, agent_name,
+                                status, duration_ms, metrics_json, error_message
+                            ) VALUES (?, ?, ?, ?, 'completed', ?, ?, NULL);
+                            """,
+                            (int(workflow_run_id), snum, skey, agent_name, elapsed_ms, json.dumps(metrics)),
+                        )
+
+                    counts_row = conn.execute(
+                        """
+                        SELECT
+                            SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS comp_cnt,
+                            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fail_cnt,
+                            COUNT(*) AS tot_cnt
+                        FROM Workflow_Job_Stages
+                        WHERE job_id = ?;
+                        """,
+                        (job_id,),
+                    ).fetchone()
+                    comp_cnt = int(counts_row["comp_cnt"] or 0)
+                    fail_cnt = int(counts_row["fail_cnt"] or 0)
+                    tot_cnt = max(1, int(counts_row["tot_cnt"] or 10))
+                    pct = min(100, int(round(((comp_cnt + fail_cnt) / tot_cnt) * 100)))
+
+                    conn.execute(
+                        """
+                        UPDATE Workflow_Jobs
+                        SET completed_stages = ?,
+                            failed_stages = ?,
+                            progress_percentage = ?,
+                            module_outputs_json = ?,
+                            updated_at = datetime('now')
+                        WHERE job_id = ?;
+                        """,
+                        (comp_cnt, fail_cnt, pct, json.dumps(outputs), job_id),
+                    )
+            except Exception as exc:
+                elapsed_sec = round(time.perf_counter() - stage_start_perf, 3)
+                elapsed_ms = round(elapsed_sec * 1000.0, 2)
+                err_text = exc.message if isinstance(exc, AppException) else str(exc)
+                done_iso = _utc_now_iso()
+
+                with db_transaction() as conn:
+                    conn.execute(
+                        """
+                        UPDATE Workflow_Job_Stages
+                        SET status = 'failed',
+                            completed_at = ?,
+                            execution_time = ?,
+                            error_message = ?
+                        WHERE job_id = ? AND stage_number = ?;
+                        """,
+                        (done_iso, elapsed_sec, err_text, job_id, snum),
+                    )
+                    if workflow_run_id is not None:
+                        conn.execute(
+                            """
+                            INSERT INTO Workflow_Stage_Logs (
+                                workflow_run_id, step_order, stage_key, agent_name,
+                                status, duration_ms, metrics_json, error_message
+                            ) VALUES (?, ?, ?, ?, 'failed', ?, '{}', ?);
+                            """,
+                            (int(workflow_run_id), snum, skey, agent_name, elapsed_ms, err_text),
+                        )
+
+                    counts_row = conn.execute(
+                        """
+                        SELECT
+                            SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS comp_cnt,
+                            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fail_cnt,
+                            COUNT(*) AS tot_cnt
+                        FROM Workflow_Job_Stages
+                        WHERE job_id = ?;
+                        """,
+                        (job_id,),
+                    ).fetchone()
+                    comp_cnt = int(counts_row["comp_cnt"] or 0)
+                    fail_cnt = int(counts_row["fail_cnt"] or 0)
+                    tot_cnt = max(1, int(counts_row["tot_cnt"] or 10))
+                    pct = min(100, int(round(((comp_cnt + fail_cnt) / tot_cnt) * 100)))
+
+                    conn.execute(
+                        """
+                        UPDATE Workflow_Jobs
+                        SET completed_stages = ?,
+                            failed_stages = ?,
+                            progress_percentage = ?,
+                            error_message = ?,
+                            updated_at = datetime('now')
+                        WHERE job_id = ?;
+                        """,
+                        (comp_cnt, fail_cnt, pct, err_text, job_id),
+                    )
+                if fail_fast:
+                    aborted_fail_fast = True
+
+        total_ms = round((time.perf_counter() - pipeline_start) * 1000.0, 2)
+        summary_payload = {
+            "baseline": outputs.get("baseline", {}),
+            "health_score": (outputs.get("inventory_monitoring") or {}).get("summary", {}).get("health_score"),
+            "estimated_wastage_cost": (outputs.get("expiry_prediction") or {}).get("summary", {}).get("estimated_total_wastage_cost"),
+            "active_alerts": (outputs.get("alert_generation") or {}).get("alert_counts", {}).get("active"),
+            "relationships_count": (outputs.get("product_relationship_analysis") or {}).get("total_relationships"),
+            "drafts_created": (outputs.get("sales_marketing") or {}).get("drafts_created", 0),
+            "total_prevention_recommendations": (outputs.get("prevention_strategies") or {}).get("summary", {}).get("total_recommendations"),
+        }
+
+        with db_transaction() as conn:
+            counts_row = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS comp_cnt,
+                    SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fail_cnt,
+                    COUNT(*) AS tot_cnt
+                FROM Workflow_Job_Stages
+                WHERE job_id = ?;
+                """,
+                (job_id,),
+            ).fetchone()
+            comp_cnt = int(counts_row["comp_cnt"] or 0)
+            fail_cnt = int(counts_row["fail_cnt"] or 0)
+
+            if fail_cnt == 0 and comp_cnt == len(PIPELINE_STAGE_DEFINITIONS):
+                final_job_status = "completed"
+                legacy_status = "completed"
+            elif comp_cnt > 0 and fail_cnt > 0 and not aborted_fail_fast:
+                final_job_status = "partially_completed"
+                legacy_status = "completed_with_warnings"
+            else:
+                final_job_status = "failed"
+                legacy_status = "failed"
+
+            conn.execute(
+                """
+                UPDATE Workflow_Jobs
+                SET status = ?,
+                    completed_stages = ?,
+                    failed_stages = ?,
+                    current_stage = 'Finished',
+                    progress_percentage = ?,
+                    summary_json = ?,
+                    module_outputs_json = ?,
+                    completed_at = ?,
+                    updated_at = datetime('now')
+                WHERE job_id = ?;
+                """,
+                (
+                    final_job_status,
+                    comp_cnt,
+                    fail_cnt,
+                    100 if final_job_status in ("completed", "partially_completed") else int(round(((comp_cnt + fail_cnt) / len(PIPELINE_STAGE_DEFINITIONS)) * 100)),
+                    json.dumps(summary_payload),
+                    json.dumps(outputs),
+                    _utc_now_iso(),
+                    job_id,
+                ),
+            )
+
+            if workflow_run_id is not None:
+                conn.execute(
+                    """
+                    UPDATE Workflow_Execution_Logs
+                    SET status = ?,
+                        total_duration_ms = ?,
+                        stages_completed = ?,
+                        stages_failed = ?,
+                        summary_json = ?,
+                        completed_at = datetime('now')
+                    WHERE id = ?;
+                    """,
+                    (
+                        legacy_status,
+                        total_ms,
+                        comp_cnt,
+                        fail_cnt,
+                        json.dumps(summary_payload),
+                        int(workflow_run_id),
+                    ),
+                )
+    except Exception as exc:
+        logger.exception("Workflow background worker crashed for job_id=%s: %s", job_id, exc)
+        try:
+            with db_transaction() as conn:
+                conn.execute(
+                    """
+                    UPDATE Workflow_Jobs
+                    SET status = 'failed',
+                        error_message = ?,
+                        completed_at = ?,
+                        updated_at = datetime('now')
+                    WHERE job_id = ?;
+                    """,
+                    (str(exc), _utc_now_iso(), job_id),
+                )
+        except Exception:
+            pass
+    finally:
+        with _JOB_LOCK:
+            _ACTIVE_WORKERS.pop(job_id, None)
+
+
+def start_workflow_job(
+    *,
+    include_ai: bool = True,
+    create_draft_campaigns: bool = True,
+    lookback_days: int = 30,
+    excess_multiplier: int = 4,
+    default_campaign_cost: float = 3.0,
+    trigger: str = "manual",
+    fail_fast: bool = False,
+    stage_overrides: dict[str, Callable[[], dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Creates a queued background workflow job and immediately returns its job_id."""
+    with _JOB_LOCK:
+        with db_transaction() as conn:
+            _ensure_workflow_log_tables(conn)
+            active_rows = conn.execute(
+                "SELECT job_id, status FROM Workflow_Jobs WHERE status IN ('queued', 'running') ORDER BY id DESC;"
+            ).fetchall()
+            for arow in active_rows:
+                ajid = str(arow["job_id"])
+                worker = _ACTIVE_WORKERS.get(ajid)
+                if worker is not None and worker.is_alive():
+                    raise ConflictException(
+                        message=f"Workflow job '{ajid}' is already {arow['status']}.",
+                        details={"job_id": ajid, "status": arow["status"]},
+                    )
+                # Recover dead thread entries cleanly instead of blocking forever
+                conn.execute(
+                    """
+                    UPDATE Workflow_Jobs
+                    SET status = 'failed',
+                        error_message = 'Previous worker thread exited unexpectedly.',
+                        completed_at = COALESCE(completed_at, ?),
+                        updated_at = datetime('now')
+                    WHERE job_id = ?;
+                    """,
+                    (_utc_now_iso(), ajid),
+                )
+
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            short_id = uuid.uuid4().hex[:6]
+            job_id = f"workflow_{stamp}_{short_id}"
+            run_uuid = str(uuid.uuid4())[:12]
+
+            params = {
+                "include_ai": include_ai,
+                "create_draft_campaigns": create_draft_campaigns,
+                "lookback_days": lookback_days,
+                "excess_multiplier": excess_multiplier,
+                "default_campaign_cost": default_campaign_cost,
+                "trigger": trigger.strip() or "manual",
+                "fail_fast": fail_fast,
+            }
+
+            exec_cur = conn.execute(
+                """
+                INSERT INTO Workflow_Execution_Logs (
+                    run_uuid, trigger, status, include_ai, create_draft_campaigns, started_at
+                ) VALUES (?, ?, 'running', ?, ?, ?);
+                """,
+                (
+                    run_uuid,
+                    params["trigger"],
+                    1 if include_ai else 0,
+                    1 if create_draft_campaigns else 0,
+                    _utc_now_iso(),
+                ),
+            )
+            workflow_run_id = int(exec_cur.lastrowid)
+
+            conn.execute(
+                """
+                INSERT INTO Workflow_Jobs (
+                    job_id, status, trigger, include_ai, create_draft_campaigns,
+                    total_stages, completed_stages, failed_stages, current_stage,
+                    progress_percentage, params_json, workflow_run_id
+                ) VALUES (?, 'queued', ?, ?, ?, ?, 0, 0, ?, 0, ?, ?);
+                """,
+                (
+                    job_id,
+                    params["trigger"],
+                    1 if include_ai else 0,
+                    1 if create_draft_campaigns else 0,
+                    len(PIPELINE_STAGE_DEFINITIONS),
+                    PIPELINE_STAGE_DEFINITIONS[0]["stage_name"],
+                    json.dumps(params),
+                    workflow_run_id,
+                ),
+            )
+
+            for st in PIPELINE_STAGE_DEFINITIONS:
+                conn.execute(
+                    """
+                    INSERT INTO Workflow_Job_Stages (
+                        job_id, stage_number, stage_key, stage_name, agent_name, status
+                    ) VALUES (?, ?, ?, ?, ?, 'pending');
+                    """,
+                    (
+                        job_id,
+                        st["stage_number"],
+                        st["stage_key"],
+                        st["stage_name"],
+                        st["agent_name"],
+                    ),
+                )
+
+        worker = threading.Thread(
+            target=_execute_workflow_job_worker,
+            kwargs={
+                "job_id": job_id,
+                "retry_failed_only": False,
+                "stage_overrides": stage_overrides,
+            },
+            daemon=True,
+            name=f"wf-{job_id}",
+        )
+        _ACTIVE_WORKERS[job_id] = worker
+        worker.start()
+
+    return {
+        "success": True,
+        "job_id": job_id,
+        "workflow_run_id": workflow_run_id,
+        "status": "queued",
+        "progress_percentage": 0,
+        "total_stages": len(PIPELINE_STAGE_DEFINITIONS),
+        "completed_stages": 0,
+        "failed_stages": 0,
+        "message": "AI pipeline execution started.",
+    }
+
+
+def get_workflow_job_status(job_id: str) -> dict[str, Any]:
+    """Returns real-time status, progress percentage, and ordered stages for one workflow job."""
+    with db_transaction() as conn:
+        _ensure_workflow_log_tables(conn)
+        row = conn.execute(
+            "SELECT * FROM Workflow_Jobs WHERE job_id = ?;",
+            (job_id,),
+        ).fetchone()
+        if not row:
+            raise NotFoundException(f"Workflow job '{job_id}' not found.")
+        return _serialize_workflow_job(conn, row)
+
+
+def get_workflow_job_logs(job_id: str) -> dict[str, Any]:
+    """Returns persisted stage-by-stage execution logs and timings for one workflow job."""
+    job = get_workflow_job_status(job_id)
+    return {
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "total_stages": job["total_stages"],
+        "completed_stages": job["completed_stages"],
+        "failed_stages": job["failed_stages"],
+        "progress_percentage": job["progress_percentage"],
+        "stages": job["stages"],
+    }
+
+
+def get_latest_workflow_job(*, include_approval_queue: bool = True) -> dict[str, Any]:
+    """Returns the latest asynchronous workflow job (if any) and live approval queue."""
+    with db_transaction() as conn:
+        _ensure_workflow_log_tables(conn)
+        row = conn.execute(
+            "SELECT * FROM Workflow_Jobs ORDER BY id DESC LIMIT 1;"
+        ).fetchone()
+        serialized = (
+            _serialize_workflow_job(
+                conn,
+                row,
+                include_module_outputs=True,
+                include_approval_queue=include_approval_queue,
+            )
+            if row
+            else None
+        )
+    if not include_approval_queue:
+        return {"job": serialized}
+    return {
+        "job": serialized,
+        "approval_queue": (
+            serialized["approval_queue"]
+            if serialized and "approval_queue" in serialized
+            else _fetch_owner_approval_queue()
+        ),
+    }
+
+
+def retry_failed_workflow_stages(
+    job_id: str,
+    *,
+    stage_overrides: dict[str, Callable[[], dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Re-queues ONLY failed/pending stages for an interrupted or partially completed job."""
+    with _JOB_LOCK:
+        with db_transaction() as conn:
+            _ensure_workflow_log_tables(conn)
+            row = conn.execute(
+                "SELECT * FROM Workflow_Jobs WHERE job_id = ?;",
+                (job_id,),
+            ).fetchone()
+            if not row:
+                raise NotFoundException(f"Workflow job '{job_id}' not found.")
+            if row["status"] in ("queued", "running"):
+                worker = _ACTIVE_WORKERS.get(job_id)
+                if worker is not None and worker.is_alive():
+                    raise ConflictException(f"Workflow job '{job_id}' is currently {row['status']}.")
+
+            unfinished = conn.execute(
+                """
+                SELECT COUNT(*) FROM Workflow_Job_Stages
+                WHERE job_id = ? AND status IN ('failed', 'pending', 'skipped');
+                """,
+                (job_id,),
+            ).fetchone()[0]
+            if int(unfinished or 0) == 0:
+                return _serialize_workflow_job(conn, row)
+
+            conn.execute(
+                """
+                UPDATE Workflow_Job_Stages
+                SET status = 'pending',
+                    error_message = ''
+                WHERE job_id = ? AND status IN ('failed', 'skipped', 'running');
+                """,
+                (job_id,),
+            )
+            conn.execute(
+                """
+                UPDATE Workflow_Jobs
+                SET status = 'queued',
+                    failed_stages = 0,
+                    error_message = '',
+                    completed_at = NULL,
+                    updated_at = datetime('now')
+                WHERE job_id = ?;
+                """,
+                (job_id,),
+            )
+
+        worker = threading.Thread(
+            target=_execute_workflow_job_worker,
+            kwargs={
+                "job_id": job_id,
+                "retry_failed_only": True,
+                "stage_overrides": stage_overrides,
+            },
+            daemon=True,
+            name=f"wf-retry-{job_id}",
+        )
+        _ACTIVE_WORKERS[job_id] = worker
+        worker.start()
+
+    return {
+        "success": True,
+        "job_id": job_id,
+        "status": "queued",
+        "message": "Retrying failed/unfinished stages while preserving completed stages.",
     }
 
 

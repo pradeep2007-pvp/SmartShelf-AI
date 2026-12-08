@@ -103,6 +103,9 @@ class Product(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     barcode: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     category: Mapped[str] = mapped_column(Text, nullable=False)
+    unit: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'Units'")
+    )
     description: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("''")
     )
@@ -1108,4 +1111,132 @@ class ProductImportRow(Base):
     )
     imported_product: Mapped["Product | None"] = relationship("Product")
     imported_batch: Mapped["Batch | None"] = relationship("Batch")
+
+
+# ==============================================================================
+# Asynchronous Background Workflow Job Models
+# ==============================================================================
+
+
+class WorkflowJob(Base):
+    """Persisted background job record tracking async 10-stage Coordinated AI runs."""
+
+    __tablename__ = "Workflow_Jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'partially_completed', 'failed', 'cancelled')",
+            name="ck_wf_job_status",
+        ),
+        CheckConstraint("total_stages >= 1", name="ck_wf_job_total"),
+        CheckConstraint("completed_stages >= 0", name="ck_wf_job_comp"),
+        CheckConstraint("failed_stages >= 0", name="ck_wf_job_fail"),
+        CheckConstraint(
+            "progress_percentage >= 0 AND progress_percentage <= 100",
+            name="ck_wf_job_pct",
+        ),
+        Index("idx_workflow_jobs_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'queued'")
+    )
+    trigger: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'manual'")
+    )
+    include_ai: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+    create_draft_campaigns: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+    total_stages: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("10")
+    )
+    completed_stages: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    failed_stages: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    current_stage: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    progress_percentage: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    params_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'{}'")
+    )
+    summary_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'{}'")
+    )
+    module_outputs_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'{}'")
+    )
+    workflow_run_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("Workflow_Execution_Logs.id", ondelete="SET NULL"), nullable=True
+    )
+    started_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    completed_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_message: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    created_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+    updated_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+
+    stages: Mapped[list["WorkflowJobStage"]] = relationship(
+        "WorkflowJobStage",
+        back_populates="job",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class WorkflowJobStage(Base):
+    """Per-stage progress and timing row for an asynchronous WorkflowJob."""
+
+    __tablename__ = "Workflow_Job_Stages"
+    __table_args__ = (
+        CheckConstraint("stage_number >= 1", name="ck_wf_js_num"),
+        CheckConstraint(
+            "status IN ('pending', 'running', 'completed', 'failed', 'skipped')",
+            name="ck_wf_js_status",
+        ),
+        UniqueConstraint("job_id", "stage_number", name="uq_wf_js_job_num"),
+        Index("idx_workflow_job_stages_job", "job_id", "stage_number"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("Workflow_Jobs.job_id", ondelete="CASCADE"), nullable=False
+    )
+    stage_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    stage_key: Mapped[str] = mapped_column(Text, nullable=False)
+    stage_name: Mapped[str] = mapped_column(Text, nullable=False)
+    agent_name: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'pending'")
+    )
+    started_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    completed_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    execution_time: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0.0")
+    )
+    result_summary: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    metrics_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'{}'")
+    )
+    error_message: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+
+    job: Mapped["WorkflowJob"] = relationship("WorkflowJob", back_populates="stages")
 

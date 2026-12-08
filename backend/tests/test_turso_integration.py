@@ -176,7 +176,7 @@ class SmartShelfTursoIntegrationTests(unittest.TestCase):
                 init_db()
                 self.assertEqual(len(local_db_opens), 0)
                 self.assertFalse(self.local_fallback_path.exists())
-                self.assertEqual(len(list_database_tables()), 25)
+                self.assertEqual(len(list_database_tables()), 27)
                 self.assertTrue(all(u == expected_url and t == expected_token for u, t in seen_connect_args))
 
                 with TestClient(create_app()) as client:
@@ -189,7 +189,7 @@ class SmartShelfTursoIntegrationTests(unittest.TestCase):
                         h.json()["database_host"],
                         "smartshelf-prod-pradeepdimmiti.aws-ap-south-1.turso.io",
                     )
-                    self.assertEqual(h.json()["tables_count"], 25)
+                    self.assertEqual(h.json()["tables_count"], 27)
 
                     tbls = client.get("/api/db/tables")
                     self.assertEqual(tbls.status_code, 200)

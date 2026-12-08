@@ -178,7 +178,7 @@ class PreventionStrategiesAgent(BaseSmartShelfAgent):
                             f"Propose {int(disc)}% markdown ({chosen['label']}) for owner approval (price NOT auto-modified)."
                         ),
                         "expected_benefit": "Improves sell-through probability while reducing net unsold spoilage loss vs regular pricing.",
-                        "estimated_financial_impact": f"Markdown net outcome ${chosen['net_financial_outcome']:.2f} (vs ${reg['net_financial_outcome']:.2f} regular)",
+                        "estimated_financial_impact": f"Markdown net outcome ₹{chosen['net_financial_outcome']:.2f} (vs ₹{reg['net_financial_outcome']:.2f} regular)",
                         "discount_pct": disc,
                         "confidence_score": 0.85,
                     }
@@ -194,7 +194,7 @@ class PreventionStrategiesAgent(BaseSmartShelfAgent):
             batch_id = matching_opt["batch_id"] if matching_opt else None
             risk_lvl = matching_opt["expiry_risk"] if matching_opt else ("critical" if rel["primary_days_left"] <= 2 else "high" if rel["primary_days_left"] <= 7 else "medium")
             est_impact = (
-                f"Est. combo net outcome ${matching_opt['best_net_outcome']:.2f}"
+                f"Est. combo net outcome ₹{matching_opt['best_net_outcome']:.2f}"
                 if matching_opt and matching_opt["best_strategy"] == "combo_offer"
                 else "Cross-sell lift on near-expiry stock"
             )
@@ -236,8 +236,8 @@ class PreventionStrategiesAgent(BaseSmartShelfAgent):
                     "suggested_action": (
                         f"Review demand gap ({pred['remaining_days']}d left) and align promo/display capacity (estimate only)."
                     ),
-                    "expected_benefit": f"Flags ${pred['estimated_wastage_cost']:.2f} potential wastage before expiry cutoff.",
-                    "estimated_financial_impact": f"Est. ${pred['estimated_wastage_cost']:.2f} wastage at risk",
+                    "expected_benefit": f"Flags ₹{pred['estimated_wastage_cost']:.2f} potential wastage before expiry cutoff.",
+                    "estimated_financial_impact": f"Est. ₹{pred['estimated_wastage_cost']:.2f} wastage at risk",
                     "discount_pct": 0.0,
                     "confidence_score": float(pred["confidence_score"]),
                 }
@@ -330,7 +330,7 @@ class PreventionStrategiesAgent(BaseSmartShelfAgent):
                         "Pause replenishment or cut next order quantity by 50% until sellable stock clears."
                     ),
                     "expected_benefit": "Prevents recurring overstock and future expiry write-offs.",
-                    "estimated_financial_impact": f"Frees ${slow['sellable_retail_value']:.2f} tied-up inventory",
+                    "estimated_financial_impact": f"Frees ₹{slow['sellable_retail_value']:.2f} tied-up inventory",
                     "discount_pct": 0.0,
                     "confidence_score": 0.83,
                 }
@@ -370,13 +370,13 @@ class PreventionStrategiesAgent(BaseSmartShelfAgent):
                         "risk_level": "expired",
                         "problem_identified": (
                             f"EXPIRED lot {pred['batch_number']} ({pred['available_quantity']} units, {abs(pred['remaining_days'])}d overdue); "
-                            f"${pred['estimated_wastage_cost']:.2f} at-cost spoilage loss."
+                            f"₹{pred['estimated_wastage_cost']:.2f} at-cost spoilage loss."
                         ),
                         "suggested_action": (
                             "Quarantine & log EXPIRED_DISPOSAL immediately (NEVER sell or discount expired products)."
                         ),
                         "expected_benefit": "Enforces food/product safety compliance and isolates root-cause wastage metrics.",
-                        "estimated_financial_impact": f"${pred['estimated_wastage_cost']:.2f} wastage loss audited",
+                        "estimated_financial_impact": f"₹{pred['estimated_wastage_cost']:.2f} wastage loss audited",
                         "discount_pct": 0.0,
                         "confidence_score": 0.99,
                     }
@@ -390,14 +390,14 @@ class PreventionStrategiesAgent(BaseSmartShelfAgent):
                         "batch_id": int(pred["batch_id"]),
                         "risk_level": pred["expiry_risk"],
                         "problem_identified": (
-                            f"Batch {pred['batch_number']} carries ${pred['estimated_wastage_cost']:.2f} projected wastage cost "
+                            f"Batch {pred['batch_number']} carries ₹{pred['estimated_wastage_cost']:.2f} projected wastage cost "
                             f"(~{pred['estimated_unsold_quantity']} est. unsold units)."
                         ),
                         "suggested_action": (
                             "Audit reorder cadence & pair with approved FEFO / promotion plan to recover cost before expiry."
                         ),
                         "expected_benefit": "Identifies root wastage drivers across categories and suppliers.",
-                        "estimated_financial_impact": f"Up to ${pred['estimated_wastage_cost']:.2f} wastage reduction target",
+                        "estimated_financial_impact": f"Up to ₹{pred['estimated_wastage_cost']:.2f} wastage reduction target",
                         "discount_pct": 0.0,
                         "confidence_score": float(pred["confidence_score"]),
                     }
@@ -615,7 +615,7 @@ class PreventionStrategiesAgent(BaseSmartShelfAgent):
             brief = {
                 "executive_summary": (
                     f"Generated {summary['total_recommendations']} prevention recommendations across active strategies "
-                    f"({summary['pending_count']} pending owner approval; ${summary['estimated_total_wastage_cost']:.2f} est. wastage tracked)."
+                    f"({summary['pending_count']} pending owner approval; ₹{summary['estimated_total_wastage_cost']:.2f} est. wastage tracked)."
                 ),
                 "strategy_narrative": (
                     "All recommendations are advisory only—shop-owner approval records your decision without modifying prices, stock quantities, or purchase orders. Expired batches are strictly blocked from sale."

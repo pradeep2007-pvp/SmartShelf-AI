@@ -5,6 +5,17 @@ import Modal from '../common/Modal';
 import { getLocalIsoDate } from '../../utils/dateUtils.js';
 import { validateProductForm } from '../../utils/productValidation.js';
 
+const UNIT_OPTIONS = [
+  'Units',
+  'Bottle',
+  'Bottles',
+  'Kg',
+  'Liters',
+  'Packs',
+  'Boxes',
+  'Pcs',
+];
+
 function createInitialValues(product, defaultCategory) {
   if (product) {
     return {
@@ -12,6 +23,9 @@ function createInitialValues(product, defaultCategory) {
       name: product.name ?? '',
       barcode: product.barcode ?? '',
       category: product.category ?? defaultCategory,
+      unit: product.unit ?? 'Units',
+      supplierId: product.supplierId ? String(product.supplierId) : '',
+      supplierName: '',
       description: product.description ?? '',
       aisle: product.aisle ?? '',
       costPrice: String(product.costPrice ?? ''),
@@ -27,12 +41,15 @@ function createInitialValues(product, defaultCategory) {
     name: '',
     barcode: '',
     category: defaultCategory,
+    unit: 'Units',
+    supplierId: '',
+    supplierName: '',
     description: '',
     aisle: '',
     costPrice: '',
     sellingPrice: '',
     lowStockThreshold: '15',
-    quantity: '0',
+    quantity: '',
     expiryDate: getLocalIsoDate(14),
   };
 }
@@ -46,6 +63,7 @@ export default function ProductFormModal({
   onSubmit,
   product = null,
   categories = [],
+  suppliers = [],
 }) {
   const isEditing = Boolean(product);
   const defaultCategory = categories[0] || 'Dairy';
@@ -214,6 +232,67 @@ export default function ProductFormModal({
 
           <div>
             <label
+              htmlFor="product-unit"
+              className="block text-sm font-medium text-slate-700"
+            >
+              Unit
+            </label>
+            <select
+              id="product-unit"
+              value={values.unit}
+              onChange={handleChange('unit')}
+              disabled={isSaving}
+              className={inputClass('unit')}
+            >
+              {UNIT_OPTIONS.map((u) => (
+                <option key={u} value={u}>
+                  {u}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="product-supplier"
+              className="block text-sm font-medium text-slate-700"
+            >
+              Supplier (optional)
+            </label>
+            <select
+              id="product-supplier"
+              value={values.supplierId}
+              onChange={(e) => {
+                handleChange('supplierId')(e);
+                if (e.target.value) {
+                  setValues((prev) => ({ ...prev, supplierId: e.target.value, supplierName: '' }));
+                }
+              }}
+              disabled={isSaving}
+              className={inputClass('supplierId')}
+            >
+              <option value="">-- Select or enter new below --</option>
+              {suppliers.map((sup) => (
+                <option key={sup.id} value={sup.id}>
+                  {sup.name}
+                </option>
+              ))}
+            </select>
+            {!values.supplierId && !isEditing && (
+              <input
+                type="text"
+                aria-label="New supplier name"
+                value={values.supplierName}
+                onChange={handleChange('supplierName')}
+                placeholder="Or type new supplier name"
+                disabled={isSaving}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+              />
+            )}
+          </div>
+
+          <div>
+            <label
               htmlFor="product-low-stock"
               className="block text-sm font-medium text-slate-700"
             >
@@ -236,7 +315,7 @@ export default function ProductFormModal({
               htmlFor="product-cost-price"
               className="block text-sm font-medium text-slate-700"
             >
-              Purchase Cost ($)
+              Purchase Price (₹)
             </label>
             <input
               id="product-cost-price"
@@ -261,7 +340,7 @@ export default function ProductFormModal({
               htmlFor="product-selling-price"
               className="block text-sm font-medium text-slate-700"
             >
-              Selling Price ($)
+              Selling Price (₹)
             </label>
             <input
               id="product-selling-price"
@@ -288,7 +367,7 @@ export default function ProductFormModal({
                   htmlFor="product-quantity"
                   className="block text-sm font-medium text-slate-700"
                 >
-                  Initial Batch Qty (optional)
+                  Initial Stock Quantity
                 </label>
                 <input
                   id="product-quantity"
@@ -297,7 +376,7 @@ export default function ProductFormModal({
                   min="0"
                   value={values.quantity}
                   onChange={handleChange('quantity')}
-                  placeholder="0"
+                  placeholder="Enter opening stock (e.g. 25)"
                   disabled={isSaving}
                   className={inputClass('quantity')}
                 />
@@ -313,7 +392,7 @@ export default function ProductFormModal({
                   htmlFor="product-expiry"
                   className="block text-sm font-medium text-slate-700"
                 >
-                  Initial Batch Expiry
+                  Expiry Date
                 </label>
                 <input
                   id="product-expiry"

@@ -511,10 +511,10 @@ def recommend_products_semantic(
             action = "Quarantine expired stock immediately and restock fresh batch before promoting."
         elif nearest_exp and sellable > 0:
             reason = f"Semantic similarity {hit['score']:.2f} in {rec.get('category', 'Store')} with {sellable} sellable unit(s) expiring {nearest_exp}."
-            action = f"Feature in FEFO priority or bundle with companion items at ${float(rec.get('selling_price') or 0):.2f}."
+            action = f"Feature in FEFO priority or bundle with companion items at ₹{float(rec.get('selling_price') or 0):.2f}."
         elif sellable > 0:
             reason = f"Semantic similarity {hit['score']:.2f} ({rec.get('category', 'Store')}); {sellable} healthy sellable unit(s) in stock."
-            action = f"Recommend as active companion or alternative at ${float(rec.get('selling_price') or 0):.2f}."
+            action = f"Recommend as active companion or alternative at ₹{float(rec.get('selling_price') or 0):.2f}."
         else:
             reason = f"Semantic similarity {hit['score']:.2f}, currently out of sellable stock."
             action = "Reorder stock from supplier before featuring in store campaigns."

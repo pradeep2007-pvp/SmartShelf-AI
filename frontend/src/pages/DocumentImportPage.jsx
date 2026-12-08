@@ -21,6 +21,7 @@ import {
 import Badge from '../components/common/Badge';
 import Card from '../components/common/Card';
 import StatCard from '../components/common/StatCard';
+import { useProductCache } from '../context/useProductCache';
 import {
   IS_DOCUMENT_API_CONNECTED,
   SUPPORTED_DOCUMENT_EXTENSIONS,
@@ -69,6 +70,7 @@ function rowStatusBadgeVariant(rowStatus) {
 }
 
 export default function DocumentImportPage() {
+  const { invalidateProductsCache } = useProductCache();
   const fileInputRef = useRef(null);
   const [activeTab, setActiveTab] = useState('import');
   const [isDragging, setIsDragging] = useState(false);
@@ -304,6 +306,9 @@ export default function DocumentImportPage() {
       });
       setImportResult(result);
       hydrateJobState(result.job);
+      if (result.imported_count > 0) {
+        invalidateProductsCache();
+      }
       setNoticeMessage(
         `Saved ${result.imported_count} product(s) to the live database (${result.rejected_count} rejected). They are now visible in Products & Database Records.`,
       );

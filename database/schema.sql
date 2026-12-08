@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS Products (
     name TEXT NOT NULL CHECK (length(trim(name)) >= 2),
     barcode TEXT NOT NULL UNIQUE,
     category TEXT NOT NULL CHECK (length(trim(category)) >= 1),
+    unit TEXT NOT NULL DEFAULT 'Units',
     description TEXT NOT NULL DEFAULT '',
     aisle TEXT NOT NULL DEFAULT 'Unassigned',
     supplier_id INTEGER,
@@ -456,3 +457,57 @@ CREATE TABLE IF NOT EXISTS Product_Import_Rows (
 );
 
 CREATE INDEX IF NOT EXISTS idx_import_rows_job ON Product_Import_Rows(job_id);
+
+-- ------------------------------------------------------------------
+-- Asynchronous Background Workflow Job Tracking Tables
+-- ------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS Workflow_Jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (
+        status IN ('queued', 'running', 'completed', 'partially_completed', 'failed', 'cancelled')
+    ),
+    trigger TEXT NOT NULL DEFAULT 'manual',
+    include_ai INTEGER NOT NULL DEFAULT 1 CHECK (include_ai IN (0, 1)),
+    create_draft_campaigns INTEGER NOT NULL DEFAULT 1 CHECK (create_draft_campaigns IN (0, 1)),
+    total_stages INTEGER NOT NULL DEFAULT 10 CHECK (total_stages >= 1),
+    completed_stages INTEGER NOT NULL DEFAULT 0 CHECK (completed_stages >= 0),
+    failed_stages INTEGER NOT NULL DEFAULT 0 CHECK (failed_stages >= 0),
+    current_stage TEXT NOT NULL DEFAULT '',
+    progress_percentage INTEGER NOT NULL DEFAULT 0 CHECK (progress_percentage >= 0 AND progress_percentage <= 100),
+    params_json TEXT NOT NULL DEFAULT '{}',
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    module_outputs_json TEXT NOT NULL DEFAULT '{}',
+    workflow_run_id INTEGER,
+    started_at TEXT,
+    completed_at TEXT,
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (workflow_run_id) REFERENCES Workflow_Execution_Logs(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_workflow_jobs_status ON Workflow_Jobs(status);
+
+CREATE TABLE IF NOT EXISTS Workflow_Job_Stages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    stage_number INTEGER NOT NULL CHECK (stage_number >= 1),
+    stage_key TEXT NOT NULL,
+    stage_name TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (
+        status IN ('pending', 'running', 'completed', 'failed', 'skipped')
+    ),
+    started_at TEXT,
+    completed_at TEXT,
+    execution_time REAL NOT NULL DEFAULT 0.0,
+    result_summary TEXT NOT NULL DEFAULT '',
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    error_message TEXT NOT NULL DEFAULT '',
+    UNIQUE (job_id, stage_number),
+    FOREIGN KEY (job_id) REFERENCES Workflow_Jobs(job_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_workflow_job_stages_job ON Workflow_Job_Stages(job_id, stage_number);

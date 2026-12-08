@@ -152,16 +152,17 @@ export function getExpiryActionGuidance(riskKey) {
 }
 
 /**
- * Formats a numeric amount as USD currency.
+ * Formats a numeric amount as Indian Rupee (INR) currency using Indian grouping.
  * @param {number} value
- * @param {number} [fractionDigits=0]
+ * @param {number} [fractionDigits=2]
  * @returns {string}
  */
-export function formatCurrency(value, fractionDigits = 0) {
-  return new Intl.NumberFormat('en-US', {
+export function formatCurrency(value, fractionDigits = 2) {
+  const num = Number(value || 0);
+  return new Intl.NumberFormat('en-IN', {
     style: 'currency',
-    currency: 'USD',
+    currency: 'INR',
     minimumFractionDigits: fractionDigits,
     maximumFractionDigits: fractionDigits,
-  }).format(value);
+  }).format(Number.isFinite(num) ? num : 0);
 }

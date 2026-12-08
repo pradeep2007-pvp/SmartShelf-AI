@@ -434,21 +434,21 @@ class InventoryInsightsAgent(BaseSmartShelfAgent):
         daily_insights = [
             (
                 f"Active catalog holds {inv['total_products']} product(s) and "
-                f"{inv['total_sellable_units']} sellable unit(s) worth ${inv['total_sellable_retail_value']:.2f}."
+                f"{inv['total_sellable_units']} sellable unit(s) worth ₹{inv['total_sellable_retail_value']:.2f}."
             ),
             (
-                f"Today's sales total {sp['today_units']} unit(s) (${sp['today_revenue']:.2f}); "
-                f"7-day revenue is ${sp['weekly_revenue']:.2f} ({sp['weekly_units']} units)."
+                f"Today's sales total {sp['today_units']} unit(s) (₹{sp['today_revenue']:.2f}); "
+                f"7-day revenue is ₹{sp['weekly_revenue']:.2f} ({sp['weekly_units']} units)."
             ),
             (
                 f"{exp['near_expiry_batches_count']} near-expiry batch(es) ({exp['near_expiry_units']} units) "
-                f"and {wastage['expired_units']} expired unit(s) (${wastage['expired_cost_loss']:.2f} at-cost loss) flagged."
+                f"and {wastage['expired_units']} expired unit(s) (₹{wastage['expired_cost_loss']:.2f} at-cost loss) flagged."
             ),
         ]
 
         weekly_summary = (
             f"Over the past 7 days, the store sold {sp['weekly_units']} unit(s) generating "
-            f"${sp['weekly_revenue']:.2f} in revenue (${sp['weekly_gross_profit']:.2f} gross profit). "
+            f"₹{sp['weekly_revenue']:.2f} in revenue (₹{sp['weekly_gross_profit']:.2f} gross profit). "
             f"Current wastage rate stands at {wastage['wastage_rate_pct']}% with {len(shortages)} SKU(s) at or below reorder threshold."
         )
 
@@ -459,7 +459,7 @@ class InventoryInsightsAgent(BaseSmartShelfAgent):
                     "title": "Quarantine Expired Inventory",
                     "target": f"{wastage['expired_units']} expired unit(s)",
                     "action": "Remove expired batches immediately from shelves (never sell or discount expired stock).",
-                    "estimated_impact": f"Prevents compliance violations (${wastage['expired_cost_loss']:.2f} sunk cost audit)",
+                    "estimated_impact": f"Prevents compliance violations (₹{wastage['expired_cost_loss']:.2f} sunk cost audit)",
                 }
             )
         if exp["near_expiry_units"] > 0:
@@ -508,7 +508,7 @@ class InventoryInsightsAgent(BaseSmartShelfAgent):
                     "sku": f_item["sku"],
                     "product_name": f_item["name"],
                     "performance_tier": "fast_moving",
-                    "explanation": f"High velocity SKU with {f_item['units_sold_period']} unit(s) sold generating ${f_item['revenue_period']:.2f}.",
+                    "explanation": f"High velocity SKU with {f_item['units_sold_period']} unit(s) sold generating ₹{f_item['revenue_period']:.2f}.",
                 }
             )
         for s_item in slow[:2]:

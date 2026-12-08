@@ -451,7 +451,7 @@ class UniversalDocumentLearningTests(unittest.TestCase):
         with patch.object(database.libsql, "connect", side_effect=fake_turso_connect):
             self.assertEqual(get_database_backend(), "turso")
             init_db()
-            self.assertEqual(len(list_database_tables()), 25)
+            self.assertEqual(len(list_database_tables()), 27)
 
             with TestClient(create_app()) as client:
                 # Upload 1: previously unseen supplier column name "WHS_HAND_ZZZ"

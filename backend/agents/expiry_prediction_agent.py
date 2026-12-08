@@ -291,21 +291,21 @@ class ExpiryPredictionAgent(BaseSmartShelfAgent):
                         "strategy_type": "quarantine",
                         "priority": "high",
                         "action": f"Quarantine immediately (Do Not Sell): remove {available_qty} expired unit(s).",
-                        "rationale": f"Expired {abs(remaining_days)}d ago; estimated wastage cost ${est_wastage_cost:.2f}.",
+                        "rationale": f"Expired {abs(remaining_days)}d ago; estimated wastage cost ₹{est_wastage_cost:.2f}.",
                     }
                 elif estimated_unsold_int > 0 and risk_tier == "critical":
                     prevention_rec = {
                         "strategy_type": "markdown",
                         "priority": "high",
                         "action": f"Apply 30-40% flash markdown and front-face to clear ~{estimated_unsold_int} est. unsold units.",
-                        "rationale": f"Only {remaining_days}d remaining; projected demand ({expected_sales:.1f}) leaves ~{estimated_unsold:.1f} unsold (${est_wastage_cost:.2f} cost at risk).",
+                        "rationale": f"Only {remaining_days}d remaining; projected demand ({expected_sales:.1f}) leaves ~{estimated_unsold:.1f} unsold (₹{est_wastage_cost:.2f} cost at risk).",
                     }
                 elif estimated_unsold_int > 0 and risk_tier == "high":
                     prevention_rec = {
                         "strategy_type": "bundle",
                         "priority": "high",
                         "action": f"Launch 15-25% markdown or cross-category bundle for ~{estimated_unsold_int} est. surplus units.",
-                        "rationale": f"High risk ({remaining_days}d left); estimated wastage exposure ${est_wastage_cost:.2f}.",
+                        "rationale": f"High risk ({remaining_days}d left); estimated wastage exposure ₹{est_wastage_cost:.2f}.",
                     }
                 elif estimated_unsold_int > 0:
                     prevention_rec = {
@@ -429,7 +429,7 @@ class ExpiryPredictionAgent(BaseSmartShelfAgent):
         return {
             "executive_summary": (
                 f"Estimated {s['estimated_total_unsold_units']:.0f} potential unsold unit(s) across "
-                f"{s['at_risk_batches_count']} batch(es) (~${s['estimated_total_wastage_cost']:.2f} estimated wastage cost)."
+                f"{s['at_risk_batches_count']} batch(es) (~₹{s['estimated_total_wastage_cost']:.2f} estimated wastage cost)."
             ),
             "explanation": (
                 f"Analyzed {s['total_batches_analyzed']} active batch(es) over a {s['lookback_days']}-day sales window "

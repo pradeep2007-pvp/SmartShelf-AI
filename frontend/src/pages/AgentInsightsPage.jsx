@@ -5,6 +5,7 @@ import {
   GitBranch,
   Loader2,
   Play,
+  RotateCcw,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -22,11 +23,14 @@ import {
   approveWorkflowCampaign,
   approveWorkflowRecommendation,
   getCoordinatedWorkflowStatus,
+  getLatestWorkflowJob,
+  getWorkflowJobStatus,
+  retryWorkflowJob,
   runCoordinatedWorkflow,
 } from '../services/workflowService.js';
 
 const DEFAULT_PIPELINE_STAGES = [
-  { step_order: 1, stage_key: 'sqlite_inventory_data', stage_label: 'SQLite Inventory Data', agent_name: 'SQLite3Repository' },
+  { step_order: 1, stage_key: 'sqlite_inventory_data', stage_label: 'SQLite / Turso Inventory Data', agent_name: 'DatabaseRepository' },
   { step_order: 2, stage_key: 'inventory_monitoring', stage_label: 'Inventory Monitoring', agent_name: 'InventoryMonitoringAgent' },
   { step_order: 3, stage_key: 'expiry_prediction', stage_label: 'Expiry Prediction', agent_name: 'ExpiryPredictionAgent' },
   { step_order: 4, stage_key: 'alert_generation', stage_label: 'Alert Generation', agent_name: 'AlertAgent' },
@@ -38,48 +42,82 @@ const DEFAULT_PIPELINE_STAGES = [
   { step_order: 10, stage_key: 'shop_owner_approval', stage_label: 'Shop-Owner Approval Gate', agent_name: 'ApprovalGovernanceService' },
 ];
 
+const TERMINAL_JOB_STATUSES = new Set([
+  'completed',
+  'partially_completed',
+  'failed',
+  'cancelled',
+]);
+
 function statusBadgeVariant(status) {
   if (status === 'completed') return 'green';
-  if (status === 'completed_with_warnings' || status === 'degraded') return 'orange';
+  if (status === 'running' || status === 'queued') return 'info';
+  if (status === 'completed_with_warnings' || status === 'partially_completed' || status === 'degraded') return 'orange';
   if (status === 'failed') return 'red';
   return 'neutral';
 }
 
+function stageCardClass(status) {
+  if (status === 'completed') return 'border-emerald-300 bg-emerald-50/70';
+  if (status === 'running') return 'border-indigo-400 bg-indigo-50/80 ring-1 ring-indigo-300';
+  if (status === 'failed') return 'border-rose-300 bg-rose-50/70';
+  return 'border-slate-200 bg-slate-50/70';
+}
+
 /**
- * Displays the end-to-end coordinated SmartShelf AI workflow, execution logs,
- * service-layer stage outputs, and shop-owner approval actions.
+ * Displays the end-to-end coordinated SmartShelf AI workflow, real-time background job
+ * progress polling, execution logs, service-layer stage outputs, and shop-owner approval actions.
  */
 export default function AgentInsightsPage() {
   const [workflowStatus, setWorkflowStatus] = useState(null);
   const [activeRun, setActiveRun] = useState(null);
+  const [activeJobId, setActiveJobId] = useState(null);
   const [report, setReport] = useState(null);
   const [predictionReport, setPredictionReport] = useState(null);
   const [alertReport, setAlertReport] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [runningPipeline, setRunningPipeline] = useState(false);
   const [createDrafts, setCreateDrafts] = useState(true);
   const [includeAi, setIncludeAi] = useState(true);
   const [actionBusyId, setActionBusyId] = useState('');
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
 
+  const applyCompletedJobOutputs = (job) => {
+    if (!job) return;
+    if (job.module_outputs?.inventory_monitoring) {
+      setReport(job.module_outputs.inventory_monitoring);
+    }
+    if (job.module_outputs?.expiry_prediction) {
+      setPredictionReport(job.module_outputs.expiry_prediction);
+    }
+    if (job.module_outputs?.alert_generation) {
+      setAlertReport(job.module_outputs.alert_generation);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     Promise.all([
+      getLatestWorkflowJob().catch(() => null),
       getCoordinatedWorkflowStatus({ limit: 8 }).catch(() => null),
-      fetchInventoryMonitorReport({ includeAi: true }).catch(() => null),
-      fetchExpiryPredictionReport({ includeAi: true }).catch(() => null),
+      fetchInventoryMonitorReport({ includeAi: false }).catch(() => null),
+      fetchExpiryPredictionReport({ includeAi: false }).catch(() => null),
       fetchAlertAgentReport().catch(() => null),
     ])
-      .then(([wfRes, invRes, predRes, alertRes]) => {
+      .then(([latestRes, wfRes, invRes, predRes, alertRes]) => {
         if (!active) return;
         setWorkflowStatus(wfRes);
-        if (wfRes?.latest_run) {
+        const latestJob = latestRes?.job || wfRes?.latest_job;
+        if (latestJob) {
+          setActiveRun(latestJob);
+          setActiveJobId(latestJob.job_id);
+          applyCompletedJobOutputs(latestJob);
+        } else if (wfRes?.latest_run) {
           setActiveRun(wfRes.latest_run);
         }
-        setReport(invRes);
-        setPredictionReport(predRes);
-        setAlertReport(alertRes);
+        if (!latestJob?.module_outputs?.inventory_monitoring && invRes) setReport(invRes);
+        if (!latestJob?.module_outputs?.expiry_prediction && predRes) setPredictionReport(predRes);
+        if (!latestJob?.module_outputs?.alert_generation && alertRes) setAlertReport(alertRes);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -89,41 +127,98 @@ export default function AgentInsightsPage() {
     };
   }, []);
 
+  const isJobActive = Boolean(
+    activeRun?.job_id && !TERMINAL_JOB_STATUSES.has(activeRun.status),
+  );
+
+  // Poll GET /api/workflow/status/{job_id} every 2.5s while active; stop cleanly on terminal status.
+  useEffect(() => {
+    if (!activeJobId || !IS_API_CONNECTED || !isJobActive) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const updated = await getWorkflowJobStatus(activeJobId);
+        if (cancelled || !updated) return;
+        setActiveRun(updated);
+        if (TERMINAL_JOB_STATUSES.has(updated.status)) {
+          applyCompletedJobOutputs(updated);
+          const statusRes = await getCoordinatedWorkflowStatus({ limit: 8 }).catch(() => null);
+          if (!cancelled && statusRes) setWorkflowStatus(statusRes);
+          if (!cancelled) {
+            if (updated.status === 'completed') {
+              setFeedback(
+                `Pipeline job ${updated.job_id} completed (${updated.completed_stages}/${updated.total_stages} stages).`,
+              );
+            } else if (updated.status === 'partially_completed') {
+              setFeedback(
+                `Pipeline job ${updated.job_id} partially completed (${updated.completed_stages} ok, ${updated.failed_stages} failed). You can retry failed stages.`,
+              );
+            } else if (updated.error_message) {
+              setError(`Pipeline job ${updated.job_id} ${updated.status}: ${updated.error_message}`);
+            }
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err.message || 'Unable to poll pipeline job progress.');
+        }
+      }
+    };
+
+    const intervalId = setInterval(poll, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [activeJobId, isJobActive]);
+
   async function refreshStatusOnly() {
-    const updated = await getCoordinatedWorkflowStatus({ limit: 8 });
+    const [updated, latest] = await Promise.all([
+      getCoordinatedWorkflowStatus({ limit: 8 }),
+      activeJobId ? getWorkflowJobStatus(activeJobId).catch(() => null) : Promise.resolve(null),
+    ]);
     setWorkflowStatus(updated);
-    if (updated?.latest_run) {
-      setActiveRun(updated.latest_run);
+    if (latest) {
+      setActiveRun(latest);
+    } else if (updated?.latest_job) {
+      setActiveRun(updated.latest_job);
     }
   }
 
   async function handleRunPipeline() {
-    setRunningPipeline(true);
     setError('');
     setFeedback('');
     try {
-      const result = await runCoordinatedWorkflow({
+      const startRes = await runCoordinatedWorkflow({
         includeAi,
         createDraftCampaigns: createDrafts,
       });
-      setActiveRun(result);
-      if (result.module_outputs?.inventory_monitoring) {
-        setReport(result.module_outputs.inventory_monitoring);
-      }
-      if (result.module_outputs?.expiry_prediction) {
-        setPredictionReport(result.module_outputs.expiry_prediction);
-      }
-      if (result.module_outputs?.alert_generation) {
-        setAlertReport(result.module_outputs.alert_generation);
-      }
-      await refreshStatusOnly();
+      setActiveJobId(startRes.job_id);
+      const initialJob = await getWorkflowJobStatus(startRes.job_id);
+      setActiveRun(initialJob);
       setFeedback(
-        `Coordinated pipeline run #${result.workflow_run_id} (${result.run_uuid}) finished: ${result.stages_completed}/${result.stages.length} stages completed in ${result.total_duration_ms}ms.`,
+        `Background pipeline started (Job ID: ${startRes.job_id}). You can navigate freely while stages run.`,
       );
     } catch (err) {
-      setError(err.message || 'Coordinated workflow execution failed.');
-    } finally {
-      setRunningPipeline(false);
+      setError(err.message || 'Could not start background AI pipeline.');
+    }
+  }
+
+  async function handleRetryFailed() {
+    if (!activeRun?.job_id) return;
+    setError('');
+    setFeedback('');
+    try {
+      await retryWorkflowJob(activeRun.job_id);
+      const updated = await getWorkflowJobStatus(activeRun.job_id);
+      setActiveRun(updated);
+      setActiveJobId(updated.job_id);
+      setFeedback(`Retrying failed/pending stages for job ${updated.job_id}...`);
+    } catch (err) {
+      setError(err.message || 'Unable to retry failed workflow stages.');
     }
   }
 
@@ -199,16 +294,27 @@ export default function AgentInsightsPage() {
           <button
             type="button"
             onClick={handleRunPipeline}
-            disabled={runningPipeline || !IS_API_CONNECTED}
+            disabled={isJobActive || !IS_API_CONNECTED}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-50"
           >
-            {runningPipeline ? (
+            {isJobActive ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
               <Play className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{runningPipeline ? 'Running Workflow...' : 'Run Full AI Pipeline'}</span>
+            <span>{isJobActive ? 'Running in Background...' : 'Run Full AI Pipeline'}</span>
           </button>
+
+          {activeRun?.job_id && !isJobActive && Number(activeRun.failed_stages || 0) > 0 && (
+            <button
+              type="button"
+              onClick={handleRetryFailed}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Retry Failed Stages</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -217,8 +323,44 @@ export default function AgentInsightsPage() {
 
       <Card
         title="Coordinated Workflow Graph"
-        subtitle="SQLite Inventory → Monitoring → Expiry Prediction → Alerts → Stock Rotation → Insights → Relationships → Profit Optimization → Prevention → Owner Approval"
+        subtitle="Turso/SQLite Inventory → Monitoring → Expiry Prediction → Alerts → Stock Rotation → Insights → Relationships → Profit Optimization → Prevention → Owner Approval"
       >
+        {activeRun?.job_id && (
+          <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-semibold text-slate-800">
+                  Job: {activeRun.job_id}
+                </span>
+                <Badge variant={statusBadgeVariant(activeRun.status)}>
+                  {activeRun.status}
+                </Badge>
+                {activeRun.current_stage && (
+                  <span className="text-slate-600">
+                    Current: <strong>{activeRun.current_stage}</strong>
+                  </span>
+                )}
+              </div>
+              <span className="font-semibold text-slate-800">
+                {activeRun.progress_percentage ?? 0}% ({activeRun.completed_stages ?? 0}/{activeRun.total_stages ?? 10} completed
+                {Number(activeRun.failed_stages || 0) > 0 ? `, ${activeRun.failed_stages} failed` : ''})
+              </span>
+            </div>
+            <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  Number(activeRun.failed_stages || 0) > 0 && !isJobActive
+                    ? 'bg-amber-500'
+                    : activeRun.status === 'failed'
+                      ? 'bg-rose-600'
+                      : 'bg-emerald-600'
+                }`}
+                style={{ width: `${activeRun.progress_percentage ?? 0}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
           <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
             <GitBranch className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
@@ -234,30 +376,40 @@ export default function AgentInsightsPage() {
           {displayedStages.map((stage) => (
             <article
               key={`${stage.step_order}-${stage.stage_key}`}
-              className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50/70 p-3.5"
+              className={`flex flex-col justify-between rounded-lg border p-3.5 transition-colors ${stageCardClass(stage.status)}`}
             >
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     Step {stage.step_order}
                   </span>
                   <Badge variant={statusBadgeVariant(stage.status)}>
-                    {stage.status}
+                    <span className="inline-flex items-center gap-1">
+                      {stage.status === 'running' && (
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      )}
+                      {stage.status}
+                    </span>
                   </Badge>
                 </div>
                 <h3 className="mt-1.5 text-sm font-semibold text-slate-900">
-                  {stage.stage_label || stage.stage_key}
+                  {stage.stage_label || stage.stage_name || stage.stage_key}
                 </h3>
                 <p className="mt-0.5 font-mono text-[11px] text-slate-500">
                   {stage.agent_name}
                 </p>
+                {stage.result_summary && (
+                  <p className="mt-1 text-[11px] text-slate-600">{stage.result_summary}</p>
+                )}
               </div>
               <div className="mt-3 flex items-center justify-between border-t border-slate-200/70 pt-2 text-[11px] text-slate-500">
                 <span className="inline-flex items-center gap-1">
                   <Clock className="h-3 w-3" aria-hidden="true" />
-                  {stage.duration_ms !== null && stage.duration_ms !== undefined
-                    ? `${stage.duration_ms}ms`
-                    : 'Not run'}
+                  {stage.execution_time !== undefined && stage.execution_time !== null && Number(stage.execution_time) > 0
+                    ? `${Number(stage.execution_time).toFixed(2)}s`
+                    : stage.duration_ms !== null && stage.duration_ms !== undefined
+                      ? `${stage.duration_ms}ms`
+                      : 'Pending'}
                 </span>
                 {stage.error && (
                   <span className="truncate font-medium text-rose-600" title={stage.error}>

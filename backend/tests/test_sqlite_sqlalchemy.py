@@ -104,7 +104,7 @@ class SmartShelfSQLiteSQLAlchemyTests(unittest.TestCase):
     def test_automatic_table_creation_preserves_existing_records(self) -> None:
         tables = set(list_database_tables())
         expected_orm_tables = set(Base.metadata.tables.keys())
-        self.assertEqual(len(expected_orm_tables), 25)
+        self.assertEqual(len(expected_orm_tables), 27)
         self.assertTrue(expected_orm_tables.issubset(tables))
 
         # Insert a record, then re-run init_db() + restart FastAPI lifespan

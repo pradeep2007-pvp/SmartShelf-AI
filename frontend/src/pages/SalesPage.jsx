@@ -4,6 +4,7 @@ import FormAlert from '../components/auth/FormAlert';
 import Badge from '../components/common/Badge';
 import Card from '../components/common/Card';
 import StatCard from '../components/common/StatCard';
+import { useProductCache } from '../context/useProductCache';
 import { IS_API_CONNECTED } from '../services/apiClient.js';
 import { fetchProducts } from '../services/productService.js';
 import {
@@ -29,6 +30,7 @@ const EMPTY_SUMMARY = {
  * Sales page with FEFO transaction recording, product-wise breakdown, and daily/monthly overviews.
  */
 export default function SalesPage({ globalSearchQuery = '' }) {
+  const { invalidateProductsCache } = useProductCache();
   const [products, setProducts] = useState([]);
   const [sales, setSales] = useState([]);
   const [summary, setSummary] = useState(EMPTY_SUMMARY);
@@ -152,6 +154,7 @@ export default function SalesPage({ globalSearchQuery = '' }) {
         channel,
       });
       await loadSalesPageData();
+      invalidateProductsCache();
       setQuantity('1');
       const batchNote =
         created.lines?.length > 1
@@ -272,7 +275,7 @@ export default function SalesPage({ globalSearchQuery = '' }) {
                   ) : (
                     products.map((p) => (
                       <option key={p.id} value={String(p.id)}>
-                        {p.name} · Stock: {p.stock ?? 0} (${Number(p.sellingPrice ?? 0).toFixed(2)})
+                        {p.name} · Stock: {p.stock ?? 0} ({formatCurrency(p.sellingPrice ?? 0)})
                       </option>
                     ))
                   )}
@@ -312,7 +315,7 @@ export default function SalesPage({ globalSearchQuery = '' }) {
                     htmlFor="sale-price"
                     className="block text-sm font-medium text-slate-700"
                   >
-                    Unit Price ($)
+                    Unit Price (₹)
                   </label>
                   <input
                     id="sale-price"

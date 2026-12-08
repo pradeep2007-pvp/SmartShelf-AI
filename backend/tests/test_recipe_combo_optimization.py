@@ -447,7 +447,7 @@ class RecipeComboOptimizationTests(unittest.TestCase):
             self.assertEqual(get_database_backend(), "turso")
             init_db()
             tables = set(list_database_tables())
-            self.assertEqual(len(tables), 25)
+            self.assertEqual(len(tables), 27)
             self.assertTrue(
                 {
                     "Recipes",
@@ -459,6 +459,8 @@ class RecipeComboOptimizationTests(unittest.TestCase):
                     "Document_Import_Jobs",
                     "Document_Field_Mappings",
                     "Product_Import_Rows",
+                    "Workflow_Jobs",
+                    "Workflow_Job_Stages",
                 }.issubset(tables)
             )
 

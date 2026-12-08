@@ -5,6 +5,7 @@ import BatchFormModal from '../components/batches/BatchFormModal';
 import BatchTable from '../components/batches/BatchTable';
 import Card from '../components/common/Card';
 import ConfirmDialog from '../components/common/ConfirmDialog';
+import { useProductCache } from '../context/useProductCache';
 import {
   createBatch,
   deleteBatch,
@@ -19,6 +20,7 @@ import { fetchProducts } from '../services/productService.js';
  * Batch Management page for tracking multiple production lots per product.
  */
 export default function BatchManagementPage({ globalSearchQuery = '' }) {
+  const { invalidateProductsCache } = useProductCache();
   const [batches, setBatches] = useState([]);
   const [products, setProducts] = useState([]);
   const [thresholds] = useState(() => getStoredThresholds());
@@ -89,12 +91,14 @@ export default function BatchManagementPage({ globalSearchQuery = '' }) {
       setBatches((prev) =>
         prev.map((item) => (String(item.id) === String(updated.id) ? updated : item)),
       );
+      invalidateProductsCache();
       setFeedback(`Updated batch "${updated.batchNumber}".`);
       return;
     }
 
     const created = await createBatch(formValues, products);
     setBatches((prev) => [created, ...prev]);
+    invalidateProductsCache();
     setFeedback(`Added batch "${created.batchNumber}".`);
   }
 
@@ -107,6 +111,7 @@ export default function BatchManagementPage({ globalSearchQuery = '' }) {
       setBatches((prev) =>
         prev.filter((item) => String(item.id) !== String(deletingBatch.id)),
       );
+      invalidateProductsCache();
       setFeedback(`Deleted batch "${deletingBatch.batchNumber}".`);
       setDeletingBatch(null);
     } catch (err) {

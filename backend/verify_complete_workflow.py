@@ -205,8 +205,8 @@ def run_complete_workflow_verification() -> None:
         yog_price_before = client.get(f"/api/products/{p_yogurt['id']}").json()["selling_price"]
         yog_stock_before = client.get(f"/api/products/{p_yogurt['id']}").json()["total_stock"]
 
-        # 4. Run full coordinated workflow via POST /api/workflow/run
-        wf_res = client.post(
+        # 4. Run full coordinated workflow via POST /api/workflow/run (async job + polling)
+        wf_start = client.post(
             "/api/workflow/run",
             json={
                 "include_ai": True,
@@ -215,12 +215,26 @@ def run_complete_workflow_verification() -> None:
                 "fail_fast": False,
             },
         )
-        assert wf_res.status_code == 200, wf_res.text
-        wf = wf_res.json()
+        assert wf_start.status_code == 200, wf_start.text
+        start_body = wf_start.json()
+        assert start_body["success"] is True and start_body["job_id"]
+        job_id = start_body["job_id"]
 
+        import time as _time
+        wf = None
+        deadline = _time.monotonic() + 90.0
+        while _time.monotonic() < deadline:
+            poll_res = client.get(f"/api/workflow/status/{job_id}")
+            assert poll_res.status_code == 200, poll_res.text
+            wf = poll_res.json()
+            if wf["status"] in ("completed", "partially_completed", "failed"):
+                break
+            _time.sleep(0.25)
+
+        assert wf is not None
         assert wf["status"] == "completed", wf
-        assert wf["stages_completed"] == 10, wf
-        assert wf["stages_failed"] == 0, wf
+        assert wf["completed_stages"] == 10, wf
+        assert wf["failed_stages"] == 0, wf
         expected_order = [
             "sqlite_inventory_data",
             "inventory_monitoring",
@@ -320,7 +334,7 @@ def run_complete_workflow_verification() -> None:
             {
                 "agent_files_checked": agent_files_checked,
                 "direct_agent_imports": 0,
-                "stages_completed": wf["stages_completed"],
+                "stages_completed": wf["completed_stages"],
                 "draft_campaigns_created": mkt_out["drafts_created"],
                 "prevention_recs": wf["summary"]["total_prevention_recommendations"],
                 "workflow_runs_logged": len(final_hist),

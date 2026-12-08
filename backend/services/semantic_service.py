@@ -67,7 +67,7 @@ def _format_product_doc(row: dict[str, Any], model_name: str) -> CanonicalDocume
     text = (
         f"Product {row['name']} (SKU {row['sku']}) in category {row['category']}. "
         f"Description: {description}. Shelf aisle: {row.get('aisle') or 'Unassigned'}. "
-        f"Supplier: {supplier_name}. Price ${float(row['selling_price']):.2f}, "
+        f"Supplier: {supplier_name}. Price ₹{float(row['selling_price']):.2f}, "
         f"low-stock threshold {int(row['low_stock_threshold'])} units."
     )
     return CanonicalDocument(
@@ -150,7 +150,7 @@ def _format_sale_doc(
     item_descriptions = [
         (
             f"{int(it['quantity'])}x {it['product_name']} "
-            f"[{it.get('product_category') or 'General'}] @ ${float(it['unit_price']):.2f}"
+            f"[{it.get('product_category') or 'General'}] @ ₹{float(it['unit_price']):.2f}"
             + (f" ({it['product_description'].strip()})" if (it.get("product_description") or "").strip() else "")
             + (f" batch {it['batch_number']}" if it.get("batch_number") else "")
         )
@@ -160,7 +160,7 @@ def _format_sale_doc(
     notes = (row.get("notes") or "").strip()
     text = (
         f"Sales Invoice {row['invoice_number']} on {row['sold_at']}. "
-        f"Revenue ${float(row['total_amount']):.2f}, cost ${float(row.get('total_cost') or 0):.2f}. "
+        f"Revenue ₹{float(row['total_amount']):.2f}, cost ₹{float(row.get('total_cost') or 0):.2f}. "
         f"Purchased items: {items_text}."
         + (f" Notes: {notes}" if notes else "")
     )
@@ -606,7 +606,7 @@ class SemanticRetrievalService:
             items = self._fetch_sale_items_map(conn, [source_id]).get(source_id, [])
             item["items"] = items
             lines_desc = ", ".join(
-                f"{int(it['quantity'])}x {it['product_name']} (@ ${float(it['unit_price']):.2f})"
+                f"{int(it['quantity'])}x {it['product_name']} (@ ₹{float(it['unit_price']):.2f})"
                 for it in items
             ) or "No items"
             return {
@@ -615,7 +615,7 @@ class SemanticRetrievalService:
                 "source_type": source_type,
                 "source_table": source_table,
                 "source_id": source_id,
-                "title": f"Sale {item['invoice_number']} (${float(item['total_amount']):.2f})",
+                "title": f"Sale {item['invoice_number']} (₹{float(item['total_amount']):.2f})",
                 "summary": (
                     f"Sold at {item['sold_at']} · Items: {lines_desc}"
                     + (f" · Notes: {item['notes']}" if item.get("notes") else "")
@@ -1018,7 +1018,7 @@ class SemanticRetrievalService:
                 "title": f"{item['name']} ({item['sku']})",
                 "summary": (
                     f"{item['category']} · {item['aisle']} · "
-                    f"Sellable: {int(item['sellable_stock'])} · Price: ${float(item['selling_price']):.2f}"
+                    f"Sellable: {int(item['sellable_stock'])} · Price: ₹{float(item['selling_price']):.2f}"
                     + (f" · {item['description']}" if item.get("description") else "")
                 ),
                 "record": item,
@@ -1032,7 +1032,7 @@ class SemanticRetrievalService:
             items = self._fetch_sale_items_map(conn, [source_id]).get(source_id, [])
             item["items"] = items
             lines_desc = ", ".join(
-                f"{int(it['quantity'])}x {it['product_name']} (@ ${float(it['unit_price']):.2f})"
+                f"{int(it['quantity'])}x {it['product_name']} (@ ₹{float(it['unit_price']):.2f})"
                 for it in items
             ) or "No items"
             return {
@@ -1041,7 +1041,7 @@ class SemanticRetrievalService:
                 "source_type": source_type,
                 "source_table": source_table,
                 "source_id": source_id,
-                "title": f"Sale {item['invoice_number']} (${float(item['total_amount']):.2f})",
+                "title": f"Sale {item['invoice_number']} (₹{float(item['total_amount']):.2f})",
                 "summary": (
                     f"Sold at {item['sold_at']} · Items: {lines_desc}"
                     + (f" · Notes: {item['notes']}" if item.get("notes") else "")

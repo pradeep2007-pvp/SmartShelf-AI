@@ -16,13 +16,37 @@ def get_workflow_status(limit: int = Query(default=10, ge=1, le=50)):
     return workflow_service.get_workflow_status(limit=limit)
 
 
+@router.get(
+    "/latest",
+    summary="Get latest asynchronous AI pipeline execution job and live progress",
+)
+def get_latest_workflow_job():
+    return workflow_service.get_latest_workflow_job()
+
+
+@router.get(
+    "/status/{job_id}",
+    summary="Poll real-time progress and stage-by-stage status for a background pipeline job",
+)
+def get_workflow_job_status(job_id: str = Path(..., min_length=4, max_length=80)):
+    return workflow_service.get_workflow_job_status(job_id)
+
+
+@router.get(
+    "/logs/{job_id}",
+    summary="Get ordered stage execution logs for a background pipeline job",
+)
+def get_workflow_job_logs(job_id: str = Path(..., min_length=4, max_length=80)):
+    return workflow_service.get_workflow_job_logs(job_id)
+
+
 @router.post(
     "/run",
-    summary="Run the full 10-step coordinated SmartShelf AI pipeline from SQLite3 to owner approval",
+    summary="Queue the 10-stage Coordinated SmartShelf AI pipeline in the background and return job_id immediately",
 )
 def run_workflow(payload: WorkflowRunRequest | None = None):
     req = payload or WorkflowRunRequest()
-    return workflow_service.run_coordinated_workflow(
+    return workflow_service.start_workflow_job(
         include_ai=req.include_ai,
         create_draft_campaigns=req.create_draft_campaigns,
         lookback_days=req.lookback_days,
@@ -31,6 +55,14 @@ def run_workflow(payload: WorkflowRunRequest | None = None):
         trigger=req.trigger,
         fail_fast=req.fail_fast,
     )
+
+
+@router.post(
+    "/retry/{job_id}",
+    summary="Retry only failed or unfinished stages of a previous workflow job without rerunning completed stages",
+)
+def retry_workflow_job(job_id: str = Path(..., min_length=4, max_length=80)):
+    return workflow_service.retry_failed_workflow_stages(job_id)
 
 
 @router.get(

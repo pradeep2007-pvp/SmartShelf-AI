@@ -41,6 +41,7 @@ export async function runCoordinatedWorkflow({
   }
   return apiRequest('/api/workflow/run', {
     method: 'POST',
+    timeoutMs: 15000,
     body: JSON.stringify({
       include_ai: includeAi,
       create_draft_campaigns: createDraftCampaigns,
@@ -50,6 +51,37 @@ export async function runCoordinatedWorkflow({
       trigger,
       fail_fast: failFast,
     }),
+  });
+}
+
+export async function getWorkflowJobStatus(jobId) {
+  if (!IS_API_CONNECTED) return null;
+  return apiRequest(`/api/workflow/status/${encodeURIComponent(jobId)}`, {
+    timeoutMs: 15000,
+  });
+}
+
+export async function getWorkflowJobLogs(jobId) {
+  if (!IS_API_CONNECTED) return null;
+  return apiRequest(`/api/workflow/logs/${encodeURIComponent(jobId)}`, {
+    timeoutMs: 15000,
+  });
+}
+
+export async function getLatestWorkflowJob() {
+  if (!IS_API_CONNECTED) return { job: null };
+  return apiRequest('/api/workflow/latest', {
+    timeoutMs: 15000,
+  });
+}
+
+export async function retryWorkflowJob(jobId) {
+  if (!IS_API_CONNECTED) {
+    throw new Error('Connect the FastAPI backend to retry workflow stages.');
+  }
+  return apiRequest(`/api/workflow/retry/${encodeURIComponent(jobId)}`, {
+    method: 'POST',
+    timeoutMs: 15000,
   });
 }
 

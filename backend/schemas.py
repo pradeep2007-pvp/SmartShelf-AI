@@ -72,6 +72,7 @@ class _ProductBase(BaseModel):
     name: str = Field(..., min_length=2, max_length=150)
     barcode: str = Field(..., min_length=6, max_length=64)
     category: str = Field(..., min_length=1, max_length=80)
+    unit: str = Field(default="Units", max_length=32)
     description: str = Field(default="", max_length=600)
     aisle: str = Field(default="Unassigned", max_length=100)
     supplier_id: int | None = Field(default=None, gt=0)
@@ -86,6 +87,12 @@ class _ProductBase(BaseModel):
         if not cleaned:
             raise ValueError("Field cannot be empty or whitespace only.")
         return cleaned
+
+    @field_validator("unit")
+    @classmethod
+    def normalize_unit(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        return cleaned or "Units"
 
     @field_validator("aisle")
     @classmethod
@@ -121,7 +128,27 @@ class _ProductBase(BaseModel):
 
 
 class ProductCreate(_ProductBase):
-    """Validated product creation payload."""
+    """Validated product creation payload with optional atomic initial stock batch."""
+
+    initial_quantity: int = Field(default=0, ge=0)
+    expiry_date: date | None = Field(default=None)
+    manufacturing_date: date | None = Field(default=None)
+    supplier_name: str | None = Field(default=None, max_length=120)
+    batch_number: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def validate_initial_stock_dates(self) -> "ProductCreate":
+        if self.initial_quantity > 0 and self.expiry_date is None:
+            raise ValueError(
+                "expiry_date is required when initial_quantity is greater than 0."
+            )
+        if (
+            self.manufacturing_date is not None
+            and self.expiry_date is not None
+            and self.expiry_date <= self.manufacturing_date
+        ):
+            raise ValueError("expiry_date must be after manufacturing_date.")
+        return self
 
 
 class ProductUpdate(_ProductBase):

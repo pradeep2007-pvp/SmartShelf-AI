@@ -67,7 +67,7 @@ export default function ProductTable({
                 <td className="py-3.5 pr-4">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-slate-800">
-                      {product.quantity}
+                      {product.quantity} {product.unit || 'Units'}
                     </span>
                     {product.quantity <= (product.lowStockThreshold ?? LOW_STOCK_THRESHOLD) && (
                       <Badge variant="orange" dot>

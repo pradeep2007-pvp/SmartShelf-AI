@@ -50,6 +50,8 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "Document_Import_Jobs",
     "Document_Field_Mappings",
     "Product_Import_Rows",
+    "Workflow_Jobs",
+    "Workflow_Job_Stages",
 )
 
 # Parent tables before child tables for FK-safe restore operations.
@@ -79,6 +81,8 @@ TABLE_RESTORE_ORDER: tuple[str, ...] = (
     "Document_Import_Jobs",
     "Document_Field_Mappings",
     "Product_Import_Rows",
+    "Workflow_Jobs",
+    "Workflow_Job_Stages",
 )
 
 
@@ -665,6 +669,10 @@ def _init_turso_schema_safely() -> None:
             conn.execute(
                 "ALTER TABLE Products ADD COLUMN description TEXT NOT NULL DEFAULT '';"
             )
+        if prod_cols and "unit" not in prod_cols:
+            conn.execute(
+                "ALTER TABLE Products ADD COLUMN unit TEXT NOT NULL DEFAULT 'Units';"
+            )
 
         conn.commit()
 
@@ -716,6 +724,10 @@ def init_db() -> None:
         if "description" not in prod_cols:
             conn.execute(
                 "ALTER TABLE Products ADD COLUMN description TEXT NOT NULL DEFAULT '';"
+            )
+        if "unit" not in prod_cols:
+            conn.execute(
+                "ALTER TABLE Products ADD COLUMN unit TEXT NOT NULL DEFAULT 'Units';"
             )
         conn.commit()
     except sqlite3.Error as exc:

@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
+import { ProductCacheProvider } from './context/ProductCacheContext';
 import AppRoutes from './routes/AppRoutes';
 
 /**
- * Root application component providing authentication context, routing, and shared search state.
+ * Root application component providing authentication context, product query cache, routing, and shared search state.
  */
 export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
@@ -12,7 +13,9 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <AppRoutes searchQuery={searchQuery} onSearchChange={setSearchQuery} />
+        <ProductCacheProvider>
+          <AppRoutes searchQuery={searchQuery} onSearchChange={setSearchQuery} />
+        </ProductCacheProvider>
       </AuthProvider>
     </BrowserRouter>
   );

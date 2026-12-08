@@ -36,7 +36,7 @@ from routes.recipes import router as recipes_router
 from routes.workflow import router as workflow_router
 
 from schemas import APIStatusResponse, ErrorResponse
-from services import auth_service
+from services import auth_service, workflow_service
 from services.scheduler_service import alert_scheduler
 from utils.config import get_settings
 from utils.exceptions import (
@@ -121,6 +121,7 @@ async def lifespan(_: FastAPI):
     """Initializes database schema and manages background Alert Agent scheduler lifecycle."""
 
     init_db()
+    workflow_service.recover_stale_workflow_jobs()
 
     if settings.alert_scheduler_enabled:
         alert_scheduler.start()

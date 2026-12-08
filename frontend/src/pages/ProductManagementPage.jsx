@@ -17,27 +17,31 @@ import ConfirmDialog from '../components/common/ConfirmDialog';
 import ProductFormModal from '../components/products/ProductFormModal';
 import ProductTable from '../components/products/ProductTable';
 
+import { useProductCache } from '../context/useProductCache';
 import { searchSemanticContext } from '../services/semanticService.js';
 
 import {
-  createProduct,
-  deleteProduct,
-  fetchProducts,
   getAvailableCategories,
   IS_PYTHON_API_CONNECTED,
-  updateProduct,
 } from '../services/productService.js';
 
 export default function ProductManagementPage({ globalSearchQuery = '' }) {
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const {
+    products,
+    suppliers,
+    hasLoaded,
+    isRefreshing,
+    dbStatus,
+    dbError,
+    lastRefreshed,
+    ensureProductsLoaded,
+    addProduct,
+    editProduct,
+    removeProduct,
+  } = useProductCache();
 
   const [pageError, setPageError] = useState('');
   const [feedbackMessage, setFeedbackMessage] = useState('');
-
-  const [lastRefreshed, setLastRefreshed] = useState(null);
-  const [databaseConnected, setDatabaseConnected] = useState(false);
 
   const [nameSearch, setNameSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
@@ -51,83 +55,36 @@ export default function ProductManagementPage({ globalSearchQuery = '' }) {
   const [deletingProduct, setDeletingProduct] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  const loadProducts = useCallback(async (showLoader = false) => {
-    if (showLoader) {
-      setRefreshing(true);
-    }
-
-    try {
-      const list = await fetchProducts();
-
-      setProducts(list);
+  const loadProducts = useCallback(
+    async (force = false) => {
       setPageError('');
-      setDatabaseConnected(IS_PYTHON_API_CONNECTED);
-      setLastRefreshed(new Date());
-    } catch (err) {
-      setPageError(err.message || 'Failed to load products.');
-      setDatabaseConnected(false);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+      try {
+        await ensureProductsLoaded({ force, background: hasLoaded });
+      } catch (err) {
+        setPageError(err.message || 'Failed to load products.');
+      }
+    },
+    [ensureProductsLoaded, hasLoaded],
+  );
 
-  // Initial fetch and automatic database refresh every 5 seconds.
+  // Use cached products immediately on remount; only fetch if cache is empty or stale (> 2 min).
   useEffect(() => {
     let active = true;
-    let requestInProgress = false;
-
-    async function refreshProducts(showLoader = false) {
-      if (!active || requestInProgress) return;
-
-      requestInProgress = true;
-
-      if (showLoader) {
-        setRefreshing(true);
+    ensureProductsLoaded({ force: false, background: true }).catch((err) => {
+      if (active) {
+        setPageError(err.message || 'Failed to load products.');
       }
-
-      try {
-        const list = await fetchProducts();
-
-        if (active) {
-          setProducts(list);
-          setPageError('');
-          setDatabaseConnected(IS_PYTHON_API_CONNECTED);
-          setLastRefreshed(new Date());
-        }
-      } catch (err) {
-        if (active) {
-          setPageError(err.message || 'Failed to load products.');
-          setDatabaseConnected(false);
-        }
-      } finally {
-        requestInProgress = false;
-
-        if (active) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
-    }
-
-    refreshProducts(true);
-
-    const refreshInterval = setInterval(() => {
-      refreshProducts(false);
-    }, 5000);
-
+    });
     return () => {
       active = false;
-      clearInterval(refreshInterval);
     };
-  }, []);
+  }, [ensureProductsLoaded]);
 
   // Semantic product search.
   useEffect(() => {
     const clean = nameSearch.trim();
 
     if (!semanticMode || !IS_PYTHON_API_CONNECTED || clean.length < 2) {
-      setSemanticIds(null);
       return undefined;
     }
 
@@ -243,27 +200,15 @@ export default function ProductManagementPage({ globalSearchQuery = '' }) {
   }
 
   async function handleFormSubmit(formValues) {
+    setPageError('');
     try {
       if (editingProduct) {
-        const updated = await updateProduct(editingProduct.id, formValues);
-
-        setProducts((prev) =>
-          prev.map((item) =>
-            String(item.id) === String(updated.id) ? updated : item
-          )
-        );
-
+        const updated = await editProduct(editingProduct.id, formValues);
         setFeedbackMessage(`Updated "${updated.name}" successfully.`);
       } else {
-        const created = await createProduct(formValues);
-
-        setProducts((prev) => [created, ...prev]);
-
+        const created = await addProduct(formValues);
         setFeedbackMessage(`Added "${created.name}" to product catalog.`);
       }
-
-      // Confirm the latest database state after CRUD.
-      await loadProducts(false);
     } catch (err) {
       setPageError(err.message || 'Unable to save product.');
       throw err;
@@ -277,12 +222,9 @@ export default function ProductManagementPage({ globalSearchQuery = '' }) {
     setPageError('');
 
     try {
-      await deleteProduct(deletingProduct.id);
-
+      await removeProduct(deletingProduct.id);
       setFeedbackMessage(`Deleted "${deletingProduct.name}".`);
       setDeletingProduct(null);
-
-      await loadProducts(false);
     } catch (err) {
       setPageError(err.message || 'Unable to delete product.');
     } finally {
@@ -308,26 +250,31 @@ export default function ProductManagementPage({ globalSearchQuery = '' }) {
         <div className="flex flex-wrap items-center gap-2.5">
 
           <span
-            className={`rounded-full border px-3 py-1 text-xs font-medium ${databaseConnected
+            className={`rounded-full border px-3 py-1 text-xs font-medium ${
+              dbStatus === 'connected'
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                : 'border-amber-200 bg-amber-50 text-amber-800'
-              }`}
+                : dbStatus === 'disconnected'
+                  ? 'border-rose-200 bg-rose-50 text-rose-700'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+            }`}
           >
-            {databaseConnected
+            {dbStatus === 'connected'
               ? 'Database Connected'
-              : IS_PYTHON_API_CONNECTED
-                ? 'Checking Database'
-                : 'Preview Store'}
+              : dbStatus === 'disconnected'
+                ? 'Database Disconnected'
+                : dbStatus === 'preview'
+                  ? 'Preview Store'
+                  : 'Checking Database'}
           </span>
 
           <button
             type="button"
             onClick={() => loadProducts(true)}
-            disabled={refreshing}
+            disabled={isRefreshing}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <RefreshCw
-              className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
+              className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
             />
             Refresh
           </button>
@@ -343,7 +290,7 @@ export default function ProductManagementPage({ globalSearchQuery = '' }) {
         </div>
       </div>
 
-      {/* Database monitoring information */}
+      {/* Cached database status bar */}
       <Card>
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 
@@ -354,27 +301,37 @@ export default function ProductManagementPage({ globalSearchQuery = '' }) {
 
             <div>
               <h3 className="font-semibold text-slate-800">
-                Live Database Monitoring
+                Database Catalog Cache
               </h3>
 
               <p className="text-xs text-slate-500">
-                Product records are checked automatically every 5 seconds.
+                {dbStatus === 'connected'
+                  ? 'Showing cached Turso/SQLite catalog (auto-updates after edits or clicks).'
+                  : dbStatus === 'disconnected'
+                    ? dbError || 'Connection error communicating with database backend.'
+                    : 'Fetching initial product catalog from backend...'}
               </p>
             </div>
           </div>
 
           <div className="text-sm">
             <div className="flex items-center gap-2 text-slate-600">
-              {databaseConnected ? (
+              {dbStatus === 'connected' ? (
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
               ) : (
-                <AlertCircle className="h-4 w-4 text-amber-600" />
+                <AlertCircle
+                  className={`h-4 w-4 ${
+                    dbStatus === 'disconnected' ? 'text-rose-600' : 'text-amber-600'
+                  }`}
+                />
               )}
 
               <span className="font-medium">
-                {databaseConnected
-                  ? 'Backend responding'
-                  : 'Backend not confirmed'}
+                {dbStatus === 'connected'
+                  ? 'Connected'
+                  : dbStatus === 'disconnected'
+                    ? 'Disconnected'
+                    : 'Checking'}
               </span>
             </div>
 
@@ -483,7 +440,7 @@ export default function ProductManagementPage({ globalSearchQuery = '' }) {
           </div>
         </div>
 
-        {loading ? (
+        {!hasLoaded && isRefreshing ? (
           <div className="space-y-3 py-4">
             {Array.from({ length: 4 }).map((_, index) => (
               <div
@@ -512,6 +469,7 @@ export default function ProductManagementPage({ globalSearchQuery = '' }) {
           onSubmit={handleFormSubmit}
           product={editingProduct}
           categories={categories}
+          suppliers={suppliers}
         />
       )}
 

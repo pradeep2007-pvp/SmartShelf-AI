@@ -1,12 +1,14 @@
 """SQLAlchemy ORM service logic for SQLite3 Product CRUD, search, and category filtering."""
 
+from datetime import date
 from typing import Any
+import uuid
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from database import sqlalchemy_session
-from models import Batch, Product, Supplier
+from models import Batch, Product, StockMovement, Supplier
 from schemas import ProductCreate, ProductUpdate
 from services.semantic_service import semantic_service
 from utils.exceptions import NotFoundException
@@ -31,6 +33,7 @@ def _product_row_to_dict(
         "name": product.name,
         "barcode": product.barcode,
         "category": product.category,
+        "unit": getattr(product, "unit", None) or "Units",
         "description": product.description,
         "aisle": product.aisle,
         "supplier_id": product.supplier_id,
@@ -73,19 +76,33 @@ def create_product(payload: ProductCreate, db: Session | None = None) -> dict[st
     """Creates a new product record in SQLite3 via SQLAlchemy ORM."""
 
     def _run(session: Session) -> dict[str, Any]:
-        if payload.supplier_id is not None:
-            supplier = session.get(Supplier, payload.supplier_id)
+        resolved_supplier_id = payload.supplier_id
+        if resolved_supplier_id is not None:
+            supplier = session.get(Supplier, resolved_supplier_id)
             if not supplier:
-                raise NotFoundException(f"Supplier {payload.supplier_id} not found.")
+                raise NotFoundException(f"Supplier {resolved_supplier_id} not found.")
+        elif payload.supplier_name and payload.supplier_name.strip():
+            clean_sup = payload.supplier_name.strip()
+            existing_sup = session.scalars(
+                select(Supplier).where(func.lower(Supplier.name) == clean_sup.lower())
+            ).first()
+            if existing_sup:
+                resolved_supplier_id = int(existing_sup.id)
+            else:
+                new_sup = Supplier(name=clean_sup, lead_time_days=3)
+                session.add(new_sup)
+                session.flush()
+                resolved_supplier_id = int(new_sup.id)
 
         product = Product(
             sku=payload.sku,
             name=payload.name,
             barcode=payload.barcode,
             category=payload.category,
+            unit=payload.unit,
             description=payload.description,
             aisle=payload.aisle,
-            supplier_id=payload.supplier_id,
+            supplier_id=resolved_supplier_id,
             purchase_cost=payload.purchase_cost,
             selling_price=payload.selling_price,
             low_stock_threshold=payload.low_stock_threshold,
@@ -93,6 +110,44 @@ def create_product(payload: ProductCreate, db: Session | None = None) -> dict[st
         session.add(product)
         session.flush()
         session.refresh(product)
+
+        if payload.initial_quantity > 0 and payload.expiry_date is not None:
+            mfg_date = (
+                payload.manufacturing_date
+                if payload.manufacturing_date is not None
+                else date.today()
+            )
+            if mfg_date >= payload.expiry_date:
+                from datetime import timedelta
+
+                mfg_date = payload.expiry_date - timedelta(days=1)
+
+            batch_num = (
+                (payload.batch_number or "").strip()
+                or f"INIT-{product.sku}-{uuid.uuid4().hex[:5].upper()}"
+            )
+            batch = Batch(
+                batch_number=batch_num,
+                product_id=int(product.id),
+                supplier_id=resolved_supplier_id,
+                manufacturing_date=mfg_date.isoformat(),
+                expiry_date=payload.expiry_date.isoformat(),
+                quantity=int(payload.initial_quantity),
+                purchase_cost=payload.purchase_cost,
+            )
+            session.add(batch)
+            session.flush()
+
+            movement = StockMovement(
+                product_id=int(product.id),
+                batch_id=int(batch.id),
+                movement_type="IN",
+                quantity_change=int(payload.initial_quantity),
+                reason=f"Initial opening stock ({payload.initial_quantity} {payload.unit}) on product creation",
+            )
+            session.add(movement)
+            session.flush()
+
         return _fetch_product_with_stats(session, int(product.id))  # type: ignore[return-value]
 
     if db is not None:
@@ -216,6 +271,7 @@ def update_product(
         product.name = payload.name
         product.barcode = payload.barcode
         product.category = payload.category
+        product.unit = payload.unit
         product.description = payload.description
         product.aisle = payload.aisle
         product.supplier_id = payload.supplier_id

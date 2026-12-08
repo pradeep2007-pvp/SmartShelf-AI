@@ -316,7 +316,7 @@ class SalesMarketingAgent(BaseSmartShelfAgent):
                 "assumption_note": assumption_note,
             }
 
-        # 1) Regular Pricing (0% discount, $0 campaign cost, pure historical rate)
+        # 1) Regular Pricing (0% discount, ₹0 campaign cost, pure historical rate)
         regular = _build_scenario(
             strategy_key="regular_pricing",
             label="Regular Pricing",
@@ -494,7 +494,7 @@ class SalesMarketingAgent(BaseSmartShelfAgent):
                 if opt["best_strategy"] == "combo_offer"
                 else "In-Store Shelf Promo"
             )
-            uplift_text = f"Est. Net Outcome ${opt['best_net_outcome']:.2f}"
+            uplift_text = f"Est. Net Outcome ₹{opt['best_net_outcome']:.2f}"
             cursor = conn.execute(
                 """
                 INSERT INTO Marketing_Campaigns (
@@ -730,7 +730,7 @@ class SalesMarketingAgent(BaseSmartShelfAgent):
                 "executive_summary": (
                     f"Analyzed {len(profit_optimizations)} expiring batch(es) and {len(relationships)} product relationship(s); "
                     f"top net financial outcome uses {top_opt['best_strategy_label']} for {top_opt['product_name']} "
-                    f"(${top_opt['best_net_outcome']:.2f})."
+                    f"(₹{top_opt['best_net_outcome']:.2f})."
                 ),
                 "strategy_explanation": (
                     "Comparing Regular Pricing vs Individual Discounts vs Combo Offers vs Clearance highlights margin vs wastage trade-offs. "
@@ -744,7 +744,7 @@ class SalesMarketingAgent(BaseSmartShelfAgent):
                         "title": f"{opt['product_name']} — {opt['best_strategy_label']}",
                         "target_product": opt["product_name"],
                         "recommended_strategy": opt["best_strategy"],
-                        "rationale": f"Projected net outcome ${opt['best_net_outcome']:.2f} with {opt['remaining_days']}d left.",
+                        "rationale": f"Projected net outcome ₹{opt['best_net_outcome']:.2f} with {opt['remaining_days']}d left.",
                     }
                     for opt in profit_optimizations[:4]
                 ],
