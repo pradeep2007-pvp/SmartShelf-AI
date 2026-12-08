@@ -669,6 +669,191 @@ class GoogleAuthRequest(BaseModel):
     role: Literal["owner", "manager", "staff"] = Field(default="manager")
 
 
+# ==============================================================================
+# Expiry-Based Recipe Combo Optimization Schemas
+# ==============================================================================
+
+
+class RecipeAlternativeInput(BaseModel):
+    """Inline alternative ingredient mapping when creating/adding an ingredient."""
+
+    alternative_product_id: int = Field(..., ge=1)
+    approved: bool = Field(default=True)
+
+
+class RecipeIngredientInput(BaseModel):
+    """Ingredient entry for a recipe referencing an existing Product ID."""
+
+    product_id: int = Field(..., ge=1)
+    required_quantity: float = Field(..., gt=0, le=100000)
+    unit: str = Field(default="units", min_length=1, max_length=32)
+    is_optional: bool = Field(default=False)
+    alternatives: list[RecipeAlternativeInput] = Field(default_factory=list)
+
+    @field_validator("unit", mode="before")
+    @classmethod
+    def _clean_unit(cls, value: str) -> str:
+        text = str(value or "units").strip()
+        return text or "units"
+
+
+class RecipeCreate(BaseModel):
+    """Create a database-backed recipe with optional initial ingredients."""
+
+    name: str = Field(..., min_length=2, max_length=120)
+    description: str | None = Field(default="", max_length=1000)
+    preparation_instructions: str | None = Field(default="", max_length=4000)
+    ingredients: list[RecipeIngredientInput] = Field(default_factory=list)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _clean_name(cls, value: str) -> str:
+        text = str(value or "").strip()
+        if len(text) < 2:
+            raise ValueError("Recipe name must be at least 2 characters.")
+        return text
+
+
+class RecipeUpdate(BaseModel):
+    """Partial update payload for a recipe."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+    preparation_instructions: str | None = Field(default=None, max_length=4000)
+
+
+class RecipeIngredientAdd(RecipeIngredientInput):
+    """Payload to add an ingredient row to an existing recipe."""
+
+
+class RecipeAlternativeCreate(BaseModel):
+    """Create an alternative product link for a recipe ingredient."""
+
+    alternative_product_id: int = Field(..., ge=1)
+    approved: bool = Field(default=True)
+
+
+class RecipeAlternativeUpdate(BaseModel):
+    """Approve or disapprove an ingredient alternative."""
+
+    approved: bool
+
+
+class RecipeComboOptimizeRequest(BaseModel):
+    """Parameters for running expiry-based recipe combo optimization."""
+
+    expiry_window_days: int = Field(default=3, ge=1, le=30)
+    include_ai: bool = Field(default=False)
+    max_combos_per_recipe: int = Field(default=3, ge=1, le=10)
+    cannibalization_rate: float = Field(default=0.25, ge=0.0, le=0.9)
+
+
+class RecipeComboUpdate(BaseModel):
+    """Edit suggested price, name, or reason on a generated recipe combo."""
+
+    combo_name: str | None = Field(default=None, min_length=2, max_length=160)
+    suggested_price: float | None = Field(default=None, gt=0, le=1000000)
+    recommendation_reason: str | None = Field(default=None, max_length=2000)
+
+
+class RecipeComboStatusUpdate(BaseModel):
+    """Owner/manager lifecycle transition for a recipe combo offer."""
+
+    status: Literal[
+        "Recommended",
+        "Pending Approval",
+        "Approved",
+        "Active",
+        "Rejected",
+        "Expired",
+    ]
+    reviewed_by: str | None = Field(default=None, max_length=120)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class GroqRecipeComboExplanation(BaseModel):
+    """Structured explanation returned by Groq for an already-priced combo."""
+
+    explanation: str = Field(..., min_length=5, max_length=800)
+    promotional_angle: str = Field(..., min_length=5, max_length=400)
+
+
+# ==============================================================================
+# ML-Based Universal Document Learning & Product Import Schemas
+# ==============================================================================
+
+StandardImportField = Literal[
+    "product_id",
+    "sku",
+    "name",
+    "category",
+    "brand",
+    "quantity",
+    "unit",
+    "purchase_cost",
+    "selling_price",
+    "expiry_date",
+    "manufacturing_date",
+    "supplier_name",
+    "batch_number",
+    "barcode",
+    "aisle",
+    "description",
+    "low_stock_threshold",
+    "ignore",
+]
+
+
+class DocumentFieldMappingItem(BaseModel):
+    """Single source-column -> SmartShelf target-field mapping prediction or override."""
+
+    source_column: str = Field(..., min_length=1, max_length=160)
+    target_field: StandardImportField
+    predicted_field: StandardImportField = Field(default="ignore")
+    confidence_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    confirmed: bool = Field(default=False)
+
+
+class DocumentFeedbackRequest(BaseModel):
+    """Manager corrections and confirmed field mappings for continuous ML learning."""
+
+    mappings: list[DocumentFieldMappingItem] = Field(..., min_length=1)
+    save_as_verified_examples: bool = Field(default=True)
+    retrain_if_ready: bool = Field(default=True)
+
+
+class DocumentRowUpdateItem(BaseModel):
+    """Edited staging row fields submitted by manager before confirmation import."""
+
+    row_id: int = Field(..., ge=1)
+    mapped_fields: dict[str, Any] = Field(default_factory=dict)
+    remove: bool = Field(default=False)
+
+
+class DocumentRowsUpdateRequest(BaseModel):
+    """Batch edits or removals of extracted rows in a document import job."""
+
+    rows: list[DocumentRowUpdateItem] = Field(..., min_length=1)
+
+
+class DocumentConfirmImportRequest(BaseModel):
+    """Manager confirmation request to validate and persist approved rows to Turso/SQLite."""
+
+    row_ids: list[int] | None = Field(default=None)
+    import_valid_only: bool = Field(default=True)
+    create_missing_suppliers: bool = Field(default=True)
+    allow_duplicates: bool = Field(default=False)
+
+
+class MLThresholdsUpdateRequest(BaseModel):
+    """Configurable confidence thresholds for High / Medium / Low field-mapping tiers."""
+
+    high_threshold: float = Field(default=0.78, ge=0.5, le=0.98)
+    medium_threshold: float = Field(default=0.50, ge=0.2, le=0.9)
+
+
+
+
 
 
 

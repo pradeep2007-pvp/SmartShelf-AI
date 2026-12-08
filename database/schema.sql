@@ -275,3 +275,184 @@ CREATE TABLE IF NOT EXISTS Workflow_Stage_Logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_workflow_stages_run ON Workflow_Stage_Logs(workflow_run_id, step_order);
+
+-- ------------------------------------------------------------------
+-- Expiry-Based Recipe Pairing & Combo Optimization Tables
+-- ------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS Recipes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) >= 2),
+    description TEXT NOT NULL DEFAULT '',
+    preparation_instructions TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS Recipe_Ingredients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    required_quantity REAL NOT NULL CHECK (required_quantity > 0),
+    unit TEXT NOT NULL DEFAULT 'units',
+    is_optional INTEGER NOT NULL DEFAULT 0 CHECK (is_optional IN (0, 1)),
+    UNIQUE (recipe_id, product_id),
+    FOREIGN KEY (recipe_id) REFERENCES Recipes(id) ON DELETE CASCADE,
+    FOREIGN KEY (product_id) REFERENCES Products(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_recipe_ingredients_recipe ON Recipe_Ingredients(recipe_id);
+CREATE INDEX IF NOT EXISTS idx_recipe_ingredients_product ON Recipe_Ingredients(product_id);
+
+CREATE TABLE IF NOT EXISTS Recipe_Ingredient_Alternatives (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_ingredient_id INTEGER NOT NULL,
+    alternative_product_id INTEGER NOT NULL,
+    approved INTEGER NOT NULL DEFAULT 1 CHECK (approved IN (0, 1)),
+    UNIQUE (recipe_ingredient_id, alternative_product_id),
+    FOREIGN KEY (recipe_ingredient_id) REFERENCES Recipe_Ingredients(id) ON DELETE CASCADE,
+    FOREIGN KEY (alternative_product_id) REFERENCES Products(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_recipe_alts_ingredient ON Recipe_Ingredient_Alternatives(recipe_ingredient_id);
+
+CREATE TABLE IF NOT EXISTS Recipe_Combos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_id INTEGER NOT NULL,
+    combo_name TEXT NOT NULL,
+    total_cost REAL NOT NULL DEFAULT 0 CHECK (total_cost >= 0),
+    normal_price REAL NOT NULL DEFAULT 0 CHECK (normal_price >= 0),
+    suggested_price REAL NOT NULL DEFAULT 0 CHECK (suggested_price >= 0),
+    discount_percentage REAL NOT NULL DEFAULT 0 CHECK (discount_percentage >= 0 AND discount_percentage <= 100),
+    expected_combo_demand REAL NOT NULL DEFAULT 0 CHECK (expected_combo_demand >= 0),
+    expected_revenue REAL NOT NULL DEFAULT 0,
+    expected_profit REAL NOT NULL DEFAULT 0,
+    expected_loss_avoided REAL NOT NULL DEFAULT 0,
+    expected_unsold_quantity REAL NOT NULL DEFAULT 0,
+    baseline_outcome REAL NOT NULL DEFAULT 0,
+    combo_outcome REAL NOT NULL DEFAULT 0,
+    incremental_benefit REAL NOT NULL DEFAULT 0,
+    confidence_level TEXT NOT NULL DEFAULT 'low' CHECK (confidence_level IN ('high', 'medium', 'low')),
+    recommendation_reason TEXT NOT NULL,
+    ai_explanation TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Recommended' CHECK (
+        status IN ('Recommended', 'Pending Approval', 'Approved', 'Active', 'Rejected', 'Expired')
+    ),
+    approved_by INTEGER,
+    approved_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (recipe_id) REFERENCES Recipes(id) ON DELETE CASCADE,
+    FOREIGN KEY (approved_by) REFERENCES Users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_recipe_combos_recipe ON Recipe_Combos(recipe_id);
+CREATE INDEX IF NOT EXISTS idx_recipe_combos_status ON Recipe_Combos(status);
+
+CREATE TABLE IF NOT EXISTS Recipe_Combo_Items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    combo_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    batch_id INTEGER,
+    quantity REAL NOT NULL CHECK (quantity > 0),
+    unit_cost REAL NOT NULL CHECK (unit_cost >= 0),
+    selling_price REAL NOT NULL CHECK (selling_price >= 0),
+    expiry_date TEXT,
+    is_at_risk INTEGER NOT NULL DEFAULT 0 CHECK (is_at_risk IN (0, 1)),
+    FOREIGN KEY (combo_id) REFERENCES Recipe_Combos(id) ON DELETE CASCADE,
+    FOREIGN KEY (product_id) REFERENCES Products(id) ON DELETE CASCADE,
+    FOREIGN KEY (batch_id) REFERENCES Batches(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_recipe_combo_items_combo ON Recipe_Combo_Items(combo_id);
+
+-- ------------------------------------------------------------------
+-- ML-Based Universal Document Learning & Product Import Tables
+-- ------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS ML_Model_Versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_tag TEXT NOT NULL UNIQUE,
+    algorithm TEXT NOT NULL DEFAULT 'hybrid-sbert-tfidf-sgd',
+    training_examples_count INTEGER NOT NULL DEFAULT 0 CHECK (training_examples_count >= 0),
+    verified_examples_count INTEGER NOT NULL DEFAULT 0 CHECK (verified_examples_count >= 0),
+    validation_accuracy REAL,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    notes TEXT NOT NULL DEFAULT '',
+    trained_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS Document_Import_Jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    file_extension TEXT NOT NULL,
+    detected_format TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0 CHECK (file_size_bytes >= 0),
+    file_sha256 TEXT NOT NULL DEFAULT '',
+    extraction_engine TEXT NOT NULL DEFAULT '',
+    used_ocr INTEGER NOT NULL DEFAULT 0 CHECK (used_ocr IN (0, 1)),
+    processing_status TEXT NOT NULL DEFAULT 'awaiting_confirmation' CHECK (
+        processing_status IN ('processing', 'awaiting_confirmation', 'partially_imported', 'imported', 'failed')
+    ),
+    processing_stages_json TEXT NOT NULL DEFAULT '[]',
+    detected_columns_json TEXT NOT NULL DEFAULT '[]',
+    field_mappings_json TEXT NOT NULL DEFAULT '[]',
+    total_rows_extracted INTEGER NOT NULL DEFAULT 0 CHECK (total_rows_extracted >= 0),
+    valid_rows_count INTEGER NOT NULL DEFAULT 0 CHECK (valid_rows_count >= 0),
+    invalid_rows_count INTEGER NOT NULL DEFAULT 0 CHECK (invalid_rows_count >= 0),
+    imported_rows_count INTEGER NOT NULL DEFAULT 0 CHECK (imported_rows_count >= 0),
+    rejected_rows_count INTEGER NOT NULL DEFAULT 0 CHECK (rejected_rows_count >= 0),
+    model_version TEXT NOT NULL DEFAULT 'v1.0-base',
+    error_message TEXT NOT NULL DEFAULT '',
+    uploaded_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (uploaded_by) REFERENCES Users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_doc_import_jobs_status ON Document_Import_Jobs(processing_status);
+
+CREATE TABLE IF NOT EXISTS Document_Field_Mappings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER,
+    source_column TEXT NOT NULL,
+    normalized_column TEXT NOT NULL,
+    predicted_field TEXT NOT NULL DEFAULT 'ignore',
+    target_field TEXT NOT NULL,
+    confidence_score REAL NOT NULL DEFAULT 0.0 CHECK (confidence_score >= 0.0 AND confidence_score <= 1.0),
+    confidence_tier TEXT NOT NULL DEFAULT 'low' CHECK (confidence_tier IN ('high', 'medium', 'low')),
+    sample_values_json TEXT NOT NULL DEFAULT '[]',
+    was_corrected INTEGER NOT NULL DEFAULT 0 CHECK (was_corrected IN (0, 1)),
+    verified_by_manager INTEGER NOT NULL DEFAULT 0 CHECK (verified_by_manager IN (0, 1)),
+    model_version TEXT NOT NULL DEFAULT 'v1.0-base',
+    verified_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (job_id) REFERENCES Document_Import_Jobs(id) ON DELETE SET NULL,
+    FOREIGN KEY (verified_by) REFERENCES Users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_doc_mappings_verified ON Document_Field_Mappings(verified_by_manager, normalized_column);
+
+CREATE TABLE IF NOT EXISTS Product_Import_Rows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    row_index INTEGER NOT NULL CHECK (row_index >= 0),
+    original_row_json TEXT NOT NULL DEFAULT '{}',
+    mapped_fields_json TEXT NOT NULL DEFAULT '{}',
+    field_confidences_json TEXT NOT NULL DEFAULT '{}',
+    validation_errors_json TEXT NOT NULL DEFAULT '[]',
+    is_duplicate INTEGER NOT NULL DEFAULT 0 CHECK (is_duplicate IN (0, 1)),
+    duplicate_reason TEXT NOT NULL DEFAULT '',
+    row_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+        row_status IN ('pending', 'valid', 'invalid', 'imported', 'rejected', 'removed')
+    ),
+    imported_product_id INTEGER,
+    imported_batch_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (job_id) REFERENCES Document_Import_Jobs(id) ON DELETE CASCADE,
+    FOREIGN KEY (imported_product_id) REFERENCES Products(id) ON DELETE SET NULL,
+    FOREIGN KEY (imported_batch_id) REFERENCES Batches(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_import_rows_job ON Product_Import_Rows(job_id);

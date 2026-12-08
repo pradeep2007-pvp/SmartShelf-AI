@@ -41,6 +41,15 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "Semantic_Vector_Links",
     "Workflow_Execution_Logs",
     "Workflow_Stage_Logs",
+    "Recipes",
+    "Recipe_Ingredients",
+    "Recipe_Ingredient_Alternatives",
+    "Recipe_Combos",
+    "Recipe_Combo_Items",
+    "ML_Model_Versions",
+    "Document_Import_Jobs",
+    "Document_Field_Mappings",
+    "Product_Import_Rows",
 )
 
 # Parent tables before child tables for FK-safe restore operations.
@@ -61,6 +70,15 @@ TABLE_RESTORE_ORDER: tuple[str, ...] = (
     "Semantic_Vector_Links",
     "Workflow_Execution_Logs",
     "Workflow_Stage_Logs",
+    "Recipes",
+    "Recipe_Ingredients",
+    "Recipe_Ingredient_Alternatives",
+    "Recipe_Combos",
+    "Recipe_Combo_Items",
+    "ML_Model_Versions",
+    "Document_Import_Jobs",
+    "Document_Field_Mappings",
+    "Product_Import_Rows",
 )
 
 

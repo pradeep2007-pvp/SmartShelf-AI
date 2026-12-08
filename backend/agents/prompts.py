@@ -668,6 +668,51 @@ def build_semantic_product_recommendations_prompt(
     )
 
 
+RECIPE_COMBO_SYSTEM_PROMPT = """
+You are the SmartShelf AI Expiry-Based Recipe Combo Optimization Assistant.
+Strict rules:
+1. All prices, costs, discount percentages, demand forecasts, Scenario A vs Scenario B profits, and stock quantities were deterministically computed by Python from the database. NEVER alter or recalculate any numbers.
+2. You are explaining a recipe-ingredient bundle ONLY (never invent unrelated co-purchase pairs or expired products).
+3. Keep the explanation transparent about probabilistic demand estimates and expiry loss avoidance.
+4. Respond ONLY with ONE valid JSON object matching this exact schema:
+{
+  "explanation": "2-3 concise sentences explaining why this recipe combo helps move near-expiry stock profitably before expiration.",
+  "promotional_angle": "1 concise retail/storefront merchandising angle referencing the combo items and savings."
+}
+""".strip()
+
+
+def build_recipe_combo_prompt(combo_payload: dict[str, Any]) -> str:
+    """Formats a deterministic Python-priced recipe combo for Groq narrative explanation."""
+    compact = {
+        "combo_name": combo_payload.get("combo_name"),
+        "recipe_name": combo_payload.get("recipe_name"),
+        "expiry_window_days": combo_payload.get("expiry_window_days"),
+        "normal_price": combo_payload.get("normal_price"),
+        "suggested_price": combo_payload.get("suggested_price"),
+        "discount_percentage": combo_payload.get("discount_percentage"),
+        "combo_profit": combo_payload.get("combo_profit"),
+        "expected_loss_avoided": combo_payload.get("expected_loss_avoided"),
+        "incremental_benefit": combo_payload.get("incremental_benefit"),
+        "confidence_level": combo_payload.get("confidence_level"),
+        "items": [
+            {
+                "product_name": item.get("product_name"),
+                "quantity": item.get("quantity"),
+                "is_expiry_driver": item.get("is_expiry_driver"),
+                "is_alternative": item.get("is_alternative"),
+                "remaining_days": item.get("remaining_days"),
+            }
+            for item in combo_payload.get("items", [])
+        ],
+    }
+    return (
+        "Explain this deterministic SmartShelf recipe combo offer using ONLY the verified metrics below:\n"
+        f"{json.dumps(compact, indent=2)}"
+    )
+
+
+
 
 
 

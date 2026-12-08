@@ -16,6 +16,8 @@ import PreventionStrategiesPage from '../pages/PreventionStrategiesPage';
 import ProductManagementPage from '../pages/ProductManagementPage';
 import RegisterPage from '../pages/RegisterPage';
 import SalesPage from '../pages/SalesPage';
+import DocumentImportPage from '../pages/DocumentImportPage';
+import RecipePairingPage from '../pages/RecipePairingPage';
 import SemanticSearchPage from '../pages/SemanticSearchPage';
 import StockRotationPage from '../pages/StockRotationPage';
 
@@ -134,6 +136,28 @@ export default function AppRoutes({ searchQuery = '', onSearchChange }) {
             onSearchChange={onSearchChange}
           >
             <MarketingStrategyPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/recipes"
+        element={
+          <ProtectedShell
+            searchQuery={searchQuery}
+            onSearchChange={onSearchChange}
+          >
+            <RecipePairingPage />
+          </ProtectedShell>
+        }
+      />
+      <Route
+        path="/document-import"
+        element={
+          <ProtectedShell
+            searchQuery={searchQuery}
+            onSearchChange={onSearchChange}
+          >
+            <DocumentImportPage />
           </ProtectedShell>
         }
       />

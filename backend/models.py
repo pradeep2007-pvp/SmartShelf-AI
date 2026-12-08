@@ -651,3 +651,461 @@ class WorkflowStageLog(Base):
     workflow_run: Mapped["WorkflowExecutionLog"] = relationship(
         "WorkflowExecutionLog", back_populates="stages"
     )
+
+
+class Recipe(Base):
+    """Database-backed recipe blueprint referencing store Products."""
+
+    __tablename__ = "Recipes"
+    __table_args__ = (
+        CheckConstraint("length(trim(name)) >= 2", name="ck_recipes_name_len"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    preparation_instructions: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    created_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+    updated_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+
+    ingredients: Mapped[list["RecipeIngredient"]] = relationship(
+        "RecipeIngredient",
+        back_populates="recipe",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    combos: Mapped[list["RecipeCombo"]] = relationship(
+        "RecipeCombo",
+        back_populates="recipe",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class RecipeIngredient(Base):
+    """Ingredient requirement linking a Recipe to a Product."""
+
+    __tablename__ = "Recipe_Ingredients"
+    __table_args__ = (
+        CheckConstraint("required_quantity > 0", name="ck_recipe_ing_qty"),
+        CheckConstraint("is_optional IN (0, 1)", name="ck_recipe_ing_optional"),
+        UniqueConstraint("recipe_id", "product_id", name="uq_recipe_ingredient"),
+        Index("idx_recipe_ingredients_recipe", "recipe_id"),
+        Index("idx_recipe_ingredients_product", "product_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recipe_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("Recipes.id", ondelete="CASCADE"), nullable=False
+    )
+    product_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("Products.id", ondelete="CASCADE"), nullable=False
+    )
+    required_quantity: Mapped[float] = mapped_column(Float, nullable=False)
+    unit: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'units'"))
+    is_optional: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+
+    recipe: Mapped["Recipe"] = relationship("Recipe", back_populates="ingredients")
+    product: Mapped["Product"] = relationship("Product")
+    alternatives: Mapped[list["RecipeIngredientAlternative"]] = relationship(
+        "RecipeIngredientAlternative",
+        back_populates="recipe_ingredient",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class RecipeIngredientAlternative(Base):
+    """Approved substitute Product for a RecipeIngredient."""
+
+    __tablename__ = "Recipe_Ingredient_Alternatives"
+    __table_args__ = (
+        CheckConstraint("approved IN (0, 1)", name="ck_recipe_alt_approved"),
+        UniqueConstraint(
+            "recipe_ingredient_id",
+            "alternative_product_id",
+            name="uq_recipe_ing_alt",
+        ),
+        Index("idx_recipe_alts_ingredient", "recipe_ingredient_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recipe_ingredient_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("Recipe_Ingredients.id", ondelete="CASCADE"), nullable=False
+    )
+    alternative_product_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("Products.id", ondelete="CASCADE"), nullable=False
+    )
+    approved: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+
+    recipe_ingredient: Mapped["RecipeIngredient"] = relationship(
+        "RecipeIngredient", back_populates="alternatives"
+    )
+    alternative_product: Mapped["Product"] = relationship("Product")
+
+
+class RecipeCombo(Base):
+    """Optimized expiry-based recipe combo recommendation & approval lifecycle."""
+
+    __tablename__ = "Recipe_Combos"
+    __table_args__ = (
+        CheckConstraint("total_cost >= 0", name="ck_recipe_combo_cost"),
+        CheckConstraint("normal_price >= 0", name="ck_recipe_combo_normal"),
+        CheckConstraint("suggested_price >= 0", name="ck_recipe_combo_suggested"),
+        CheckConstraint(
+            "discount_percentage >= 0 AND discount_percentage <= 100",
+            name="ck_recipe_combo_discount",
+        ),
+        CheckConstraint("expected_combo_demand >= 0", name="ck_recipe_combo_demand"),
+        CheckConstraint(
+            "confidence_level IN ('high', 'medium', 'low')",
+            name="ck_recipe_combo_confidence",
+        ),
+        CheckConstraint(
+            "status IN ('Recommended', 'Pending Approval', 'Approved', 'Active', 'Rejected', 'Expired')",
+            name="ck_recipe_combo_status",
+        ),
+        Index("idx_recipe_combos_recipe", "recipe_id"),
+        Index("idx_recipe_combos_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recipe_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("Recipes.id", ondelete="CASCADE"), nullable=False
+    )
+    combo_name: Mapped[str] = mapped_column(Text, nullable=False)
+    total_cost: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
+    normal_price: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
+    suggested_price: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
+    discount_percentage: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0")
+    )
+    expected_combo_demand: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0")
+    )
+    expected_revenue: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0")
+    )
+    expected_profit: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0")
+    )
+    expected_loss_avoided: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0")
+    )
+    expected_unsold_quantity: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0")
+    )
+    baseline_outcome: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0")
+    )
+    combo_outcome: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0")
+    )
+    incremental_benefit: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0")
+    )
+    confidence_level: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'low'")
+    )
+    recommendation_reason: Mapped[str] = mapped_column(Text, nullable=False)
+    ai_explanation: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'Recommended'")
+    )
+    approved_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("Users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+    updated_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+
+    recipe: Mapped["Recipe"] = relationship("Recipe", back_populates="combos")
+    items: Mapped[list["RecipeComboItem"]] = relationship(
+        "RecipeComboItem",
+        back_populates="combo",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class RecipeComboItem(Base):
+    """Specific batch-allocated product included inside a RecipeCombo."""
+
+    __tablename__ = "Recipe_Combo_Items"
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_recipe_combo_item_qty"),
+        CheckConstraint("unit_cost >= 0", name="ck_recipe_combo_item_cost"),
+        CheckConstraint("selling_price >= 0", name="ck_recipe_combo_item_price"),
+        CheckConstraint("is_at_risk IN (0, 1)", name="ck_recipe_combo_item_risk"),
+        Index("idx_recipe_combo_items_combo", "combo_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    combo_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("Recipe_Combos.id", ondelete="CASCADE"), nullable=False
+    )
+    product_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("Products.id", ondelete="CASCADE"), nullable=False
+    )
+    batch_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("Batches.id", ondelete="SET NULL"), nullable=True
+    )
+    quantity: Mapped[float] = mapped_column(Float, nullable=False)
+    unit_cost: Mapped[float] = mapped_column(Float, nullable=False)
+    selling_price: Mapped[float] = mapped_column(Float, nullable=False)
+    expiry_date: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_at_risk: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+
+    combo: Mapped["RecipeCombo"] = relationship("RecipeCombo", back_populates="items")
+    product: Mapped["Product"] = relationship("Product")
+    batch: Mapped["Batch | None"] = relationship("Batch")
+
+
+# ==============================================================================
+# ML-Based Universal Document Learning & Product Import Models
+# ==============================================================================
+
+
+class MLModelVersion(Base):
+    """Tracks incremental ML field-mapping classifier versions and real validation accuracy."""
+
+    __tablename__ = "ML_Model_Versions"
+    __table_args__ = (
+        CheckConstraint("training_examples_count >= 0", name="ck_ml_model_train_cnt"),
+        CheckConstraint("verified_examples_count >= 0", name="ck_ml_model_ver_cnt"),
+        CheckConstraint("is_active IN (0, 1)", name="ck_ml_model_active"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version_tag: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    algorithm: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'hybrid-sbert-tfidf-sgd'")
+    )
+    training_examples_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    verified_examples_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    validation_accuracy: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_active: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+    notes: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    trained_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+
+
+class DocumentImportJob(Base):
+    """Tracks each uploaded document, format classification, extraction stage, and counts."""
+
+    __tablename__ = "Document_Import_Jobs"
+    __table_args__ = (
+        CheckConstraint("file_size_bytes >= 0", name="ck_doc_job_size"),
+        CheckConstraint("used_ocr IN (0, 1)", name="ck_doc_job_ocr"),
+        CheckConstraint(
+            "processing_status IN ('processing', 'awaiting_confirmation', 'partially_imported', 'imported', 'failed')",
+            name="ck_doc_job_status",
+        ),
+        Index("idx_doc_import_jobs_status", "processing_status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    filename: Mapped[str] = mapped_column(Text, nullable=False)
+    file_extension: Mapped[str] = mapped_column(Text, nullable=False)
+    detected_format: Mapped[str] = mapped_column(Text, nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    file_sha256: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    extraction_engine: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    used_ocr: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    processing_status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'awaiting_confirmation'")
+    )
+    processing_stages_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'[]'")
+    )
+    detected_columns_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'[]'")
+    )
+    field_mappings_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'[]'")
+    )
+    total_rows_extracted: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    valid_rows_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    invalid_rows_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    imported_rows_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    rejected_rows_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    model_version: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'v1.0-base'")
+    )
+    error_message: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    uploaded_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("Users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+    updated_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+
+    rows: Mapped[list["ProductImportRow"]] = relationship(
+        "ProductImportRow",
+        back_populates="job",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class DocumentFieldMapping(Base):
+    """Verified & evaluated field-mapping training examples separate from inventory tables."""
+
+    __tablename__ = "Document_Field_Mappings"
+    __table_args__ = (
+        CheckConstraint(
+            "confidence_score >= 0.0 AND confidence_score <= 1.0",
+            name="ck_doc_map_conf",
+        ),
+        CheckConstraint(
+            "confidence_tier IN ('high', 'medium', 'low')",
+            name="ck_doc_map_tier",
+        ),
+        CheckConstraint("was_corrected IN (0, 1)", name="ck_doc_map_corrected"),
+        CheckConstraint("verified_by_manager IN (0, 1)", name="ck_doc_map_verified"),
+        Index("idx_doc_mappings_verified", "verified_by_manager", "normalized_column"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("Document_Import_Jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    source_column: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_column: Mapped[str] = mapped_column(Text, nullable=False)
+    predicted_field: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'ignore'")
+    )
+    target_field: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence_score: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0.0")
+    )
+    confidence_tier: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'low'")
+    )
+    sample_values_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'[]'")
+    )
+    was_corrected: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    verified_by_manager: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    model_version: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'v1.0-base'")
+    )
+    verified_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("Users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+
+
+class ProductImportRow(Base):
+    """Per-job staging/audit row preserving original values, mapping confidences, and validation."""
+
+    __tablename__ = "Product_Import_Rows"
+    __table_args__ = (
+        CheckConstraint("row_index >= 0", name="ck_import_row_idx"),
+        CheckConstraint("is_duplicate IN (0, 1)", name="ck_import_row_dup"),
+        CheckConstraint(
+            "row_status IN ('pending', 'valid', 'invalid', 'imported', 'rejected', 'removed')",
+            name="ck_import_row_status",
+        ),
+        Index("idx_import_rows_job", "job_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("Document_Import_Jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    row_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    original_row_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'{}'")
+    )
+    mapped_fields_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'{}'")
+    )
+    field_confidences_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'{}'")
+    )
+    validation_errors_json: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'[]'")
+    )
+    is_duplicate: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    duplicate_reason: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    row_status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'pending'")
+    )
+    imported_product_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("Products.id", ondelete="SET NULL"), nullable=True
+    )
+    imported_batch_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("Batches.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+    updated_at: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("(datetime('now'))")
+    )
+
+    job: Mapped["DocumentImportJob"] = relationship(
+        "DocumentImportJob", back_populates="rows"
+    )
+    imported_product: Mapped["Product | None"] = relationship("Product")
+    imported_batch: Mapped["Batch | None"] = relationship("Batch")
+

@@ -24,6 +24,7 @@ from routes.ai import router as ai_router
 from routes.alerts import router as alerts_router
 from routes.auth import router as auth_router
 from routes.batches import router as batches_router
+from routes.document_import import router as document_import_router
 from routes.expiry import router as expiry_router
 from routes.health import router as health_router
 from routes.products import router as products_router
@@ -31,6 +32,7 @@ from routes.records import router as records_router
 from routes.sales import router as sales_router
 from routes.semantic import router as semantic_router
 from routes.stock import router as stock_router
+from routes.recipes import router as recipes_router
 from routes.workflow import router as workflow_router
 
 from schemas import APIStatusResponse, ErrorResponse
@@ -98,6 +100,14 @@ TAGS_METADATA = [
     {
         "name": "Semantic Retrieval",
         "description": "Optional Hugging Face all-MiniLM-L6-v2 + FAISS semantic search and grounded Groq context retrieval.",
+    },
+    {
+        "name": "Recipe Pairing & Combos",
+        "description": "Database-backed recipe management and expiry-based recipe combo optimization with Scenario A/B profit modeling.",
+    },
+    {
+        "name": "AI Document Import & Learning",
+        "description": "ML-based universal document understanding, OCR, continuous field-mapping feedback learning, and Turso product import.",
     },
     {
         "name": "Coordinated Workflow",
@@ -256,6 +266,8 @@ def create_app() -> FastAPI:
     application.include_router(agents_router)
     application.include_router(semantic_router)
     application.include_router(workflow_router)
+    application.include_router(recipes_router)
+    application.include_router(document_import_router)
 
     # --------------------------------------------------
     # TEMPORARY SQLITE DATABASE DOWNLOAD ENDPOINT
