@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -78,9 +78,11 @@ export default function AgentInsightsPage() {
   const [loading, setLoading] = useState(true);
   const [createDrafts, setCreateDrafts] = useState(true);
   const [includeAi, setIncludeAi] = useState(true);
+  const [startingJob, setStartingJob] = useState(false);
   const [actionBusyId, setActionBusyId] = useState('');
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
+  const pollInFlightRef = useRef(false);
 
   const applyCompletedJobOutputs = (job) => {
     if (!job) return;
@@ -138,7 +140,11 @@ export default function AgentInsightsPage() {
     }
 
     let cancelled = false;
+    pollInFlightRef.current = false;
+
     const poll = async () => {
+      if (cancelled || pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
       try {
         const updated = await getWorkflowJobStatus(activeJobId);
         if (cancelled || !updated) return;
@@ -165,12 +171,15 @@ export default function AgentInsightsPage() {
         if (!cancelled) {
           setError(err.message || 'Unable to poll pipeline job progress.');
         }
+      } finally {
+        pollInFlightRef.current = false;
       }
     };
 
     const intervalId = setInterval(poll, 2500);
     return () => {
       cancelled = true;
+      pollInFlightRef.current = false;
       clearInterval(intervalId);
     };
   }, [activeJobId, isJobActive]);
@@ -189,36 +198,47 @@ export default function AgentInsightsPage() {
   }
 
   async function handleRunPipeline() {
+    if (startingJob || isJobActive) return;
     setError('');
     setFeedback('');
+    setStartingJob(true);
     try {
       const startRes = await runCoordinatedWorkflow({
         includeAi,
         createDraftCampaigns: createDrafts,
       });
       setActiveJobId(startRes.job_id);
-      const initialJob = await getWorkflowJobStatus(startRes.job_id);
-      setActiveRun(initialJob);
+      setActiveRun(startRes);
       setFeedback(
-        `Background pipeline started (Job ID: ${startRes.job_id}). You can navigate freely while stages run.`,
+        `Background pipeline queued (Job ID: ${startRes.job_id}). Tracking live stage progress every 2.5s — you can navigate freely.`,
       );
     } catch (err) {
       setError(err.message || 'Could not start background AI pipeline.');
+    } finally {
+      setStartingJob(false);
     }
   }
 
   async function handleRetryFailed() {
-    if (!activeRun?.job_id) return;
+    if (!activeRun?.job_id || startingJob) return;
     setError('');
     setFeedback('');
+    setStartingJob(true);
     try {
-      await retryWorkflowJob(activeRun.job_id);
-      const updated = await getWorkflowJobStatus(activeRun.job_id);
-      setActiveRun(updated);
-      setActiveJobId(updated.job_id);
-      setFeedback(`Retrying failed/pending stages for job ${updated.job_id}...`);
+      const retryRes = await retryWorkflowJob(activeRun.job_id);
+      setActiveRun((prev) => ({
+        ...(prev || {}),
+        ...retryRes,
+        status: 'queued',
+        failed_stages: 0,
+        error_message: '',
+      }));
+      setActiveJobId(activeRun.job_id);
+      setFeedback(`Retrying failed/pending stages for job ${activeRun.job_id}...`);
     } catch (err) {
       setError(err.message || 'Unable to retry failed workflow stages.');
+    } finally {
+      setStartingJob(false);
     }
   }
 
@@ -294,15 +314,21 @@ export default function AgentInsightsPage() {
           <button
             type="button"
             onClick={handleRunPipeline}
-            disabled={isJobActive || !IS_API_CONNECTED}
+            disabled={startingJob || isJobActive || !IS_API_CONNECTED}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-50"
           >
-            {isJobActive ? (
+            {startingJob || isJobActive ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
               <Play className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{isJobActive ? 'Running in Background...' : 'Run Full AI Pipeline'}</span>
+            <span>
+              {startingJob
+                ? 'Starting Pipeline...'
+                : isJobActive
+                  ? 'Running in Background...'
+                  : 'Run Full AI Pipeline'}
+            </span>
           </button>
 
           {activeRun?.job_id && !isJobActive && Number(activeRun.failed_stages || 0) > 0 && (

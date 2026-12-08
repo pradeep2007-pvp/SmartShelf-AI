@@ -59,6 +59,7 @@ class AsyncWorkflowAndProductsTests(unittest.TestCase):
 
         get_settings.cache_clear()
         auth_service.reset_login_rate_limiter()
+        workflow_service._ENSURED_WORKFLOW_SCHEMA_KEYS.clear()
         reset_sqlalchemy_engine()
         init_db()
 
@@ -469,3 +470,160 @@ class AsyncWorkflowAndProductsTests(unittest.TestCase):
                 final = self._poll_until_terminal(client, run_res.json()["job_id"])
                 self.assertEqual(final["status"], "completed")
                 self.assertEqual(final["completed_stages"], 10)
+
+    def test_workflow_exceeding_60s_queues_immediately_and_batches_turso_writes(self) -> None:
+        """Simulates >60s background pipeline on Turso and verifies batched start inserts + zero blocking."""
+        sim_turso_path = self.tmp_dir / "sim_turso_60s.db"
+        raw = libsql.connect(str(sim_turso_path))
+        try:
+            raw.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+            raw.commit()
+        finally:
+            raw.close()
+
+        os.environ["ENVIRONMENT"] = "production"
+        os.environ["TURSO_DATABASE_URL"] = "libsql://smartshelf-prod-pradeepdimmiti.aws-ap-south-1.turso.io"
+        os.environ["TURSO_AUTH_TOKEN"] = "turso_async_60s_test_token"
+        get_settings.cache_clear()
+        workflow_service._ENSURED_WORKFLOW_SCHEMA_KEYS.clear()
+        reset_sqlalchemy_engine()
+
+        real_libsql_connect = libsql.connect
+        sql_exec_log: list[str] = []
+        recording_enabled = {"active": False}
+
+        class _CountingCursor:
+            def __init__(self, inner_cur):
+                self._inner_cur = inner_cur
+
+            def __getattr__(self, name):
+                return getattr(self._inner_cur, name)
+
+            def execute(self, sql, *args, **kwargs):
+                if recording_enabled["active"] and not threading.current_thread().name.startswith("wf-"):
+                    sql_exec_log.append(sql.strip().splitlines()[0])
+                return self._inner_cur.execute(sql, *args, **kwargs)
+
+            def executemany(self, sql, seq):
+                if recording_enabled["active"] and not threading.current_thread().name.startswith("wf-"):
+                    sql_exec_log.append(sql.strip().splitlines()[0])
+                return self._inner_cur.executemany(sql, seq)
+
+            def fetchone(self):
+                return self._inner_cur.fetchone()
+
+            def fetchall(self):
+                return self._inner_cur.fetchall()
+
+            def fetchmany(self, size=None):
+                return self._inner_cur.fetchmany(size)
+
+            def close(self):
+                return self._inner_cur.close()
+
+        class _CountingConnProxy:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def execute(self, sql, *args, **kwargs):
+                if recording_enabled["active"] and not threading.current_thread().name.startswith("wf-"):
+                    sql_exec_log.append(sql.strip().splitlines()[0])
+                return _CountingCursor(self._inner.execute(sql, *args, **kwargs))
+
+            def commit(self):
+                return self._inner.commit()
+
+            def rollback(self):
+                return self._inner.rollback()
+
+            def close(self):
+                return self._inner.close()
+
+            def cursor(self):
+                return _CountingCursor(self._inner.cursor())
+
+            @property
+            def row_factory(self):
+                return self._inner.row_factory
+
+            @row_factory.setter
+            def row_factory(self, val):
+                self._inner.row_factory = val
+
+        def fake_turso_connect(*args, **kwargs):
+            return _CountingConnProxy(real_libsql_connect(str(sim_turso_path)))
+
+        real_action = workflow_service._run_background_stage_action
+        stage_gate = threading.Event()
+        stage2_reached = threading.Event()
+        real_perf = time.perf_counter
+        sim_clock_offset = {"sec": 0.0}
+
+        def virtual_perf_counter():
+            return real_perf() + sim_clock_offset["sec"]
+
+        def simulated_slow_stage(**kwargs):
+            skey = kwargs["stage_key"]
+            if skey == "inventory_monitoring":
+                stage2_reached.set()
+                self.assertTrue(stage_gate.wait(timeout=5.0))
+            # Each of the 10 stages advances virtual clock by 6.5s -> 65s total pipeline time (>60s)
+            sim_clock_offset["sec"] += 6.5
+            return real_action(**kwargs)
+
+        with patch.object(database.libsql, "connect", side_effect=fake_turso_connect):
+            init_db()
+            with TestClient(create_app()) as client:
+                self._seed_sample_inventory(client)
+
+                with (
+                    patch("services.workflow_service._run_background_stage_action", side_effect=simulated_slow_stage),
+                    patch("services.workflow_service.time.perf_counter", side_effect=virtual_perf_counter),
+                ):
+                    try:
+                        sql_exec_log.clear()
+                        recording_enabled["active"] = True
+                        t0 = real_perf()
+                        start_res = client.post(
+                            "/api/workflow/run",
+                            json={"include_ai": False, "create_draft_campaigns": True},
+                        )
+                        http_elapsed_sec = real_perf() - t0
+                        recording_enabled["active"] = False
+
+                        self.assertEqual(start_res.status_code, 200, start_res.text)
+                        self.assertLess(http_elapsed_sec, 1.5)
+                        body = start_res.json()
+                        self.assertTrue(body["success"])
+                        self.assertEqual(body["status"], "queued")
+                        self.assertEqual(len(body["stages"]), 10)
+                        job_id = body["job_id"]
+
+                        # Verify minimal SQL round trips during POST /api/workflow/run:
+                        # 1x SELECT active + 1x ExecLogs INSERT + 1x Jobs INSERT + 1x batched Stages INSERT <= 4
+                        non_pragma = [s for s in sql_exec_log if not s.upper().startswith("PRAGMA")]
+                        self.assertLessEqual(len(non_pragma), 4, f"Too many synchronous SQL calls: {non_pragma}")
+                        self.assertFalse(
+                            any("CREATE TABLE" in s.upper() for s in non_pragma),
+                            f"Unexpected DDL during POST /api/workflow/run: {non_pragma}",
+                        )
+
+                        # Confirm stage 2 is blocked in background while HTTP POST already finished
+                        self.assertTrue(stage2_reached.wait(timeout=5.0))
+                        mid = client.get(f"/api/workflow/status/{job_id}").json()
+                        self.assertEqual(mid["status"], "running")
+
+                        stage_gate.set()
+                        final = self._poll_until_terminal(client, job_id)
+                    finally:
+                        recording_enabled["active"] = False
+                        stage_gate.set()
+
+                self.assertEqual(final["status"], "completed")
+                self.assertEqual(final["completed_stages"], 10)
+                self.assertEqual(final["progress_percentage"], 100)
+                total_exec_sec = sum(float(st["execution_time"]) for st in final["stages"])
+                self.assertGreater(total_exec_sec, 60.0)

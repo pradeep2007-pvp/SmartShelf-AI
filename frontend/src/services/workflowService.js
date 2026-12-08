@@ -41,7 +41,6 @@ export async function runCoordinatedWorkflow({
   }
   return apiRequest('/api/workflow/run', {
     method: 'POST',
-    timeoutMs: 15000,
     body: JSON.stringify({
       include_ai: includeAi,
       create_draft_campaigns: createDraftCampaigns,
@@ -56,23 +55,17 @@ export async function runCoordinatedWorkflow({
 
 export async function getWorkflowJobStatus(jobId) {
   if (!IS_API_CONNECTED) return null;
-  return apiRequest(`/api/workflow/status/${encodeURIComponent(jobId)}`, {
-    timeoutMs: 15000,
-  });
+  return apiRequest(`/api/workflow/status/${encodeURIComponent(jobId)}`);
 }
 
 export async function getWorkflowJobLogs(jobId) {
   if (!IS_API_CONNECTED) return null;
-  return apiRequest(`/api/workflow/logs/${encodeURIComponent(jobId)}`, {
-    timeoutMs: 15000,
-  });
+  return apiRequest(`/api/workflow/logs/${encodeURIComponent(jobId)}`);
 }
 
 export async function getLatestWorkflowJob() {
   if (!IS_API_CONNECTED) return { job: null };
-  return apiRequest('/api/workflow/latest', {
-    timeoutMs: 15000,
-  });
+  return apiRequest('/api/workflow/latest');
 }
 
 export async function retryWorkflowJob(jobId) {
@@ -81,7 +74,6 @@ export async function retryWorkflowJob(jobId) {
   }
   return apiRequest(`/api/workflow/retry/${encodeURIComponent(jobId)}`, {
     method: 'POST',
-    timeoutMs: 15000,
   });
 }
 

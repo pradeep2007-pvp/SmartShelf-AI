@@ -9,7 +9,11 @@ import time
 from typing import Any
 import uuid
 
-from database import db_transaction, get_database_backend
+from database import (
+    db_transaction,
+    get_database_backend,
+    get_sqlalchemy_database_url,
+)
 from schemas import ApprovalUpdate
 from services import agent_dispatch_service, sqlite_service
 from services.semantic_service import semantic_service
@@ -21,6 +25,7 @@ logger = get_groq_logger()
 
 _JOB_LOCK = threading.Lock()
 _ACTIVE_WORKERS: dict[str, threading.Thread] = {}
+_ENSURED_WORKFLOW_SCHEMA_KEYS: set[tuple[str, str]] = set()
 
 PIPELINE_STAGE_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
@@ -86,7 +91,11 @@ PIPELINE_STAGE_DEFINITIONS: tuple[dict[str, Any], ...] = (
 )
 
 
-def _ensure_workflow_log_tables(conn: sqlite3.Connection) -> None:
+def _ensure_workflow_log_tables(conn: sqlite3.Connection, *, force: bool = False) -> None:
+    schema_key = (get_database_backend(), get_sqlalchemy_database_url())
+    if not force and schema_key in _ENSURED_WORKFLOW_SCHEMA_KEYS:
+        return
+
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS Workflow_Execution_Logs (
@@ -179,6 +188,7 @@ def _ensure_workflow_log_tables(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    _ENSURED_WORKFLOW_SCHEMA_KEYS.add(schema_key)
 
 
 def _fetch_sqlite_baseline() -> dict[str, Any]:
@@ -200,10 +210,10 @@ def _fetch_sqlite_baseline() -> dict[str, Any]:
     return counts
 
 
-def _fetch_owner_approval_queue() -> dict[str, Any]:
+def _fetch_owner_approval_queue(conn: Any | None = None) -> dict[str, Any]:
     """Reads authoritative pending/approved/rejected counts for recommendations and marketing campaigns."""
-    with db_transaction() as conn:
-        rec_rows = conn.execute(
+    def _query(active_conn: Any):
+        rec_rows = active_conn.execute(
             """
             SELECT ar.id, ar.product_id, ar.batch_id, ar.recommendation_type,
                    ar.recommended_action, ar.discount_pct, ar.projected_impact,
@@ -218,7 +228,7 @@ def _fetch_owner_approval_queue() -> dict[str, Any]:
                 ar.id DESC;
             """
         ).fetchall()
-        camp_rows = conn.execute(
+        camp_rows = active_conn.execute(
             """
             SELECT mc.*, tp.name AS target_product_name, rp.name AS related_product_name
             FROM Marketing_Campaigns mc
@@ -229,6 +239,13 @@ def _fetch_owner_approval_queue() -> dict[str, Any]:
                 mc.id DESC;
             """
         ).fetchall()
+        return rec_rows, camp_rows
+
+    if conn is not None:
+        rec_rows, camp_rows = _query(conn)
+    else:
+        with db_transaction() as new_conn:
+            rec_rows, camp_rows = _query(new_conn)
 
     recs = [dict(r) for r in rec_rows]
     camps = [dict(r) for r in camp_rows]
@@ -929,7 +946,7 @@ def _serialize_workflow_job(
     if include_module_outputs:
         payload["module_outputs"] = module_outputs
     if include_approval_queue:
-        payload["approval_queue"] = _fetch_owner_approval_queue()
+        payload["approval_queue"] = _fetch_owner_approval_queue(conn=conn)
     return payload
 
 
@@ -939,7 +956,7 @@ def recover_stale_workflow_jobs() -> int:
     now_iso = _utc_now_iso()
     with _JOB_LOCK:
         with db_transaction() as conn:
-            _ensure_workflow_log_tables(conn)
+            _ensure_workflow_log_tables(conn, force=True)
             stale_rows = conn.execute(
                 "SELECT id, job_id, workflow_run_id FROM Workflow_Jobs WHERE status IN ('queued', 'running');"
             ).fetchall()
@@ -1498,12 +1515,23 @@ def start_workflow_job(
     stage_overrides: dict[str, Callable[[], dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Creates a queued background workflow job and immediately returns its job_id."""
+    queue_start = time.perf_counter()
+    now_iso = _utc_now_iso()
+
     with _JOB_LOCK:
         with db_transaction() as conn:
-            _ensure_workflow_log_tables(conn)
-            active_rows = conn.execute(
-                "SELECT job_id, status FROM Workflow_Jobs WHERE status IN ('queued', 'running') ORDER BY id DESC;"
-            ).fetchall()
+            try:
+                _ensure_workflow_log_tables(conn)
+                active_rows = conn.execute(
+                    "SELECT job_id, status FROM Workflow_Jobs WHERE status IN ('queued', 'running') ORDER BY id DESC;"
+                ).fetchall()
+            except Exception as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
+                _ensure_workflow_log_tables(conn, force=True)
+                active_rows = conn.execute(
+                    "SELECT job_id, status FROM Workflow_Jobs WHERE status IN ('queued', 'running') ORDER BY id DESC;"
+                ).fetchall()
             for arow in active_rows:
                 ajid = str(arow["job_id"])
                 worker = _ACTIVE_WORKERS.get(ajid)
@@ -1522,7 +1550,7 @@ def start_workflow_job(
                         updated_at = datetime('now')
                     WHERE job_id = ?;
                     """,
-                    (_utc_now_iso(), ajid),
+                    (now_iso, ajid),
                 )
 
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -1551,7 +1579,7 @@ def start_workflow_job(
                     params["trigger"],
                     1 if include_ai else 0,
                     1 if create_draft_campaigns else 0,
-                    _utc_now_iso(),
+                    now_iso,
                 ),
             )
             workflow_run_id = int(exec_cur.lastrowid)
@@ -1576,21 +1604,29 @@ def start_workflow_job(
                 ),
             )
 
+            # Insert all 10 initial stage rows in ONE SQL statement to minimize remote DB round-trips
+            stage_placeholders = ", ".join(
+                "(?, ?, ?, ?, ?, 'pending')" for _ in PIPELINE_STAGE_DEFINITIONS
+            )
+            stage_params: list[Any] = []
             for st in PIPELINE_STAGE_DEFINITIONS:
-                conn.execute(
-                    """
-                    INSERT INTO Workflow_Job_Stages (
-                        job_id, stage_number, stage_key, stage_name, agent_name, status
-                    ) VALUES (?, ?, ?, ?, ?, 'pending');
-                    """,
+                stage_params.extend(
                     (
                         job_id,
                         st["stage_number"],
                         st["stage_key"],
                         st["stage_name"],
                         st["agent_name"],
-                    ),
+                    )
                 )
+            conn.execute(
+                f"""
+                INSERT INTO Workflow_Job_Stages (
+                    job_id, stage_number, stage_key, stage_name, agent_name, status
+                ) VALUES {stage_placeholders};
+                """,
+                tuple(stage_params),
+            )
 
         worker = threading.Thread(
             target=_execute_workflow_job_worker,
@@ -1605,15 +1641,47 @@ def start_workflow_job(
         _ACTIVE_WORKERS[job_id] = worker
         worker.start()
 
+    queue_duration_ms = round((time.perf_counter() - queue_start) * 1000.0, 2)
+    logger.info(
+        "[Workflow job_id=%s workflow_run_id=%d] Queued asynchronously in %.1fms",
+        job_id,
+        workflow_run_id,
+        queue_duration_ms,
+    )
+
+    initial_stages = [
+        {
+            "stage_number": st["stage_number"],
+            "step_order": st["stage_number"],
+            "stage_key": st["stage_key"],
+            "stage_name": st["stage_name"],
+            "stage_label": st["stage_name"],
+            "agent_name": st["agent_name"],
+            "status": "pending",
+            "duration_ms": 0.0,
+            "execution_time": 0.0,
+            "result_summary": "",
+            "metrics": {},
+            "error": None,
+        }
+        for st in PIPELINE_STAGE_DEFINITIONS
+    ]
+
     return {
         "success": True,
         "job_id": job_id,
         "workflow_run_id": workflow_run_id,
         "status": "queued",
+        "trigger": params["trigger"],
+        "include_ai": include_ai,
+        "create_draft_campaigns": create_draft_campaigns,
+        "current_stage": PIPELINE_STAGE_DEFINITIONS[0]["stage_name"],
         "progress_percentage": 0,
         "total_stages": len(PIPELINE_STAGE_DEFINITIONS),
         "completed_stages": 0,
         "failed_stages": 0,
+        "queue_duration_ms": queue_duration_ms,
+        "stages": initial_stages,
         "message": "AI pipeline execution started.",
     }
 
