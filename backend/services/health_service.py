@@ -19,6 +19,7 @@ def get_system_health() -> HealthResponse:
         environment=settings.environment,
         database="connected" if db_ok else "disconnected",
         database_backend=str(db_status["backend"]),
+        database_host=str(db_status["host"]),
         tables_count=int(db_status["tables_count"]),
         database_error=db_status.get("error"),
         timestamp=datetime.now(timezone.utc).isoformat(),

@@ -8,6 +8,7 @@ from database import (
     REQUIRED_TABLES,
     db_transaction,
     get_database_backend,
+    get_database_host,
     list_database_tables,
 )
 from schemas import (
@@ -36,6 +37,7 @@ def get_schema_summary() -> dict[str, Any]:
     missing = [t for t in REQUIRED_TABLES if t not in set(tables)]
     return {
         "database_backend": backend,
+        "database_host": get_database_host(),
         "tables": tables,
         "row_counts": counts,
         "missing_tables": missing,

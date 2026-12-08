@@ -116,6 +116,14 @@ class SmartShelfTursoIntegrationTests(unittest.TestCase):
         self.assertEqual(status["backend"], "unconfigured")
         self.assertFalse(status["connected"])
 
+        # Verify uppercase ENVIRONMENT=PRODUCTION is also treated as production
+        os.environ["ENVIRONMENT"] = "PRODUCTION"
+        os.environ.pop("TURSO_DATABASE_URL", None)
+        get_settings.cache_clear()
+        with self.assertRaises(DatabaseException):
+            get_database_backend()
+        self.assertFalse(self.local_fallback_path.exists())
+
         # Setting URL without token must also fail explicitly
         os.environ["TURSO_DATABASE_URL"] = "libsql://smartshelf-prod-pradeepdimmiti.aws-ap-south-1.turso.io"
         get_settings.cache_clear()
@@ -177,11 +185,19 @@ class SmartShelfTursoIntegrationTests(unittest.TestCase):
                     self.assertEqual(h.status_code, 200)
                     self.assertEqual(h.json()["database"], "connected")
                     self.assertEqual(h.json()["database_backend"], "turso")
+                    self.assertEqual(
+                        h.json()["database_host"],
+                        "smartshelf-prod-pradeepdimmiti.aws-ap-south-1.turso.io",
+                    )
                     self.assertEqual(h.json()["tables_count"], 16)
 
                     tbls = client.get("/api/db/tables")
                     self.assertEqual(tbls.status_code, 200)
                     self.assertEqual(tbls.json()["database_backend"], "turso")
+                    self.assertEqual(
+                        tbls.json()["database_host"],
+                        "smartshelf-prod-pradeepdimmiti.aws-ap-south-1.turso.io",
+                    )
                     self.assertEqual(tbls.json()["row_counts"]["Products"], 1)
                     self.assertEqual(tbls.json()["row_counts"]["Alerts"], 1)
                     self.assertGreaterEqual(

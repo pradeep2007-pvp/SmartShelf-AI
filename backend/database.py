@@ -7,7 +7,9 @@ import hashlib
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Any, Literal
+from typing import Any
+from typing import Literal
+from urllib.parse import urlsplit
 
 import libsql
 from sqlalchemy import Engine, create_engine, event, text
@@ -16,6 +18,9 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from utils.config import PROJECT_ROOT, get_settings
 from utils.exceptions import ConflictException, DatabaseException
+from utils.logging_utils import get_error_logger
+
+logger = get_error_logger()
 
 SCHEMA_PATH = (PROJECT_ROOT / "database" / "schema.sql").resolve()
 
@@ -366,6 +371,15 @@ def is_turso_database() -> bool:
     return get_database_backend() == "turso"
 
 
+def get_database_host() -> str:
+    """Returns non-sensitive database hostname (e.g. Turso host) or 'local-sqlite'."""
+    settings = get_settings()
+    if settings.resolved_turso_url:
+        parsed = urlsplit(settings.resolved_turso_url)
+        return parsed.hostname or settings.resolved_turso_url
+    return "local-sqlite"
+
+
 def get_sqlite_db_path() -> Path:
     """Resolves the local SQLite3 database file path (`SmartShelf-AI/database/smartshelf.db` by default)."""
     settings = get_settings()
@@ -663,6 +677,11 @@ def init_db() -> None:
 
     if backend == "turso":
         _init_turso_schema_safely()
+        logger.info(
+            "Database initialized backend=%s host=%s",
+            backend,
+            get_database_host(),
+        )
         return
 
     if not SCHEMA_PATH.exists():
@@ -693,6 +712,12 @@ def init_db() -> None:
     except SQLAlchemyError as exc:
         raise DatabaseException(f"Failed to verify SQLAlchemy ORM schema: {exc}") from exc
 
+    logger.info(
+        "Database initialized backend=%s host=%s",
+        backend,
+        get_database_host(),
+    )
+
 
 def list_database_tables() -> list[str]:
     """Returns all user table names present in the active database."""
@@ -715,12 +740,14 @@ def get_database_status() -> dict[str, Any]:
     except DatabaseException as exc:
         return {
             "backend": "unconfigured",
+            "host": "unconfigured",
             "connected": False,
             "tables_count": 0,
             "missing_tables": list(REQUIRED_TABLES),
             "error": exc.message,
         }
 
+    host = get_database_host()
     try:
         engine = get_sqlalchemy_engine()
         with engine.connect() as sa_conn:
@@ -729,6 +756,7 @@ def get_database_status() -> dict[str, Any]:
         missing = [t for t in REQUIRED_TABLES if t not in tables]
         return {
             "backend": backend,
+            "host": host,
             "connected": len(missing) == 0,
             "tables_count": len(tables),
             "missing_tables": missing,
@@ -737,6 +765,7 @@ def get_database_status() -> dict[str, Any]:
     except (SQLAlchemyError, sqlite3.Error, DatabaseException) as exc:
         return {
             "backend": backend,
+            "host": host,
             "connected": False,
             "tables_count": 0,
             "missing_tables": list(REQUIRED_TABLES),
