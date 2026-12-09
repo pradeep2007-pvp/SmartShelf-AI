@@ -1,0 +1,38 @@
+Project,SmartShelf AI
+Generated At (UTC),2026-12-09 06:11:33 UTC
+Target Environment,http://127.0.0.1:8015
+Primary Concurrent Users,25
+Spawn Rate,10.0
+Test Duration,10s
+Total Requests,1684
+Successful Requests,1684
+Failed Requests,0
+Requests/sec,163.86
+Average Response Time (ms),43.53
+P50 Response Time (ms),32.00
+P90 Response Time (ms),85.00
+P95 Response Time (ms),110.00
+P99 Response Time (ms),300.00
+Minimum Response Time (ms),3.59
+Maximum Response Time (ms),381.41
+Failure Percentage,0.00%
+
+Concurrent Users,Requests/sec,Average Response Time,P95 Latency,Failure Rate
+10,83.62,15.5 ms,32.0 ms,0.00%
+25,163.86,43.5 ms,110.0 ms,0.00%
+50,Not Tested,Not Tested,Not Tested,Not Tested
+100,Not Tested,Not Tested,Not Tested,Not Tested
+250,Not Tested,Not Tested,Not Tested,Not Tested
+500,Not Tested,Not Tested,Not Tested,Not Tested
+
+Slowest Endpoints,Method,Requests,Failures,Avg (ms),P95 (ms),P99 (ms),Max (ms),Failure %
+/expiry/summary,GET,90,0,59.9,300.0,380.0,381.4,0.00%
+/api/db/tables,GET,26,0,90.4,170.0,350.0,350.2,0.00%
+/api/workflow/status,GET,110,0,83.1,140.0,210.0,287.2,0.00%
+/health,GET,67,0,58.5,140.0,360.0,363.2,0.00%
+/api/products/[id],GET,60,0,38.6,120.0,150.0,152.8,0.00%
+/api/products,GET,169,0,36.0,100.0,320.0,379.9,0.00%
+/api/products?search=[query],GET,67,0,47.7,100.0,330.0,333.7,0.00%
+/api/suppliers,GET,51,0,41.1,100.0,170.0,170.9,0.00%
+/api/sales/summary,GET,113,0,48.2,96.0,320.0,329.9,0.00%
+/api/products/[id]/batches,GET,60,0,38.0,92.0,99.0,99.8,0.00%

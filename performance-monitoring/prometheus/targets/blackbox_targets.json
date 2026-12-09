@@ -1,0 +1,12 @@
+[
+  {
+    "targets": [
+      "http://host.docker.internal:8000/health",
+      "http://host.docker.internal:8000/api/health"
+    ],
+    "labels": {
+      "project": "smartshelf-ai",
+      "probe_type": "availability"
+    }
+  }
+]

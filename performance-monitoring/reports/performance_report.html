@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SmartShelf AI – Performance Testing Report</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 32px; color: #0f172a; background: #f8fafc; }
+    .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+    h1 { margin: 0 0 6px 0; font-size: 24px; }
+    h2 { margin: 0 0 12px 0; font-size: 16px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .kpi { background: #f1f5f9; border-radius: 8px; padding: 12px; }
+    .kpi-label { font-size: 11px; color: #475569; text-transform: uppercase; }
+    .kpi-val { font-size: 18px; font-weight: 700; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; }
+    th { background: #f8fafc; color: #334155; }
+    .note { background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 12px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>SmartShelf AI – Performance Testing Report</h1>
+    <p><strong>Test Date (UTC):</strong> 2026-12-09 06:11:33 UTC &nbsp;|&nbsp;
+       <strong>Target Environment:</strong> http://127.0.0.1:8015 &nbsp;|&nbsp;
+       <strong>Primary Run:</strong> 25 concurrent users, spawn rate 10.0/s, duration 10s</p>
+    <p><strong>Prometheus Verification:</strong> Not scraped live during report script (generated directly from Locust CSV outputs)</p>
+  </div>
+
+  <div class="card">
+    <h2>Overall Summary Metrics (25 Concurrent Users)</h2>
+    <div class="grid">
+      <div class="kpi"><div class="kpi-label">Total Requests</div><div class="kpi-val">1684</div></div>
+      <div class="kpi"><div class="kpi-label">Successful Requests</div><div class="kpi-val">1684</div></div>
+      <div class="kpi"><div class="kpi-label">Failed Requests</div><div class="kpi-val">0 (0.00%)</div></div>
+      <div class="kpi"><div class="kpi-label">Requests / sec</div><div class="kpi-val">163.86</div></div>
+      <div class="kpi"><div class="kpi-label">Average Latency</div><div class="kpi-val">43.5 ms</div></div>
+      <div class="kpi"><div class="kpi-label">P50 (Median)</div><div class="kpi-val">32.0 ms</div></div>
+      <div class="kpi"><div class="kpi-label">P90 Latency</div><div class="kpi-val">85.0 ms</div></div>
+      <div class="kpi"><div class="kpi-label">P95 Latency</div><div class="kpi-val">110.0 ms</div></div>
+      <div class="kpi"><div class="kpi-label">P99 Latency</div><div class="kpi-val">300.0 ms</div></div>
+      <div class="kpi"><div class="kpi-label">Min / Max Latency</div><div class="kpi-val">3.6 / 381.4 ms</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Scalability Comparison Table</h2>
+    <table>
+      <thead><tr><th>Concurrent Users</th><th>Requests/sec</th><th>Average Response Time</th><th>P95 Latency</th><th>Failure Rate</th></tr></thead>
+      <tbody><tr><td>10</td><td>83.62</td><td>15.5 ms</td><td>32.0 ms</td><td>0.00%</td></tr><tr><td>25</td><td>163.86</td><td>43.5 ms</td><td>110.0 ms</td><td>0.00%</td></tr><tr><td>50</td><td>Not Tested</td><td>Not Tested</td><td>Not Tested</td><td>Not Tested</td></tr><tr><td>100</td><td>Not Tested</td><td>Not Tested</td><td>Not Tested</td><td>Not Tested</td></tr><tr><td>250</td><td>Not Tested</td><td>Not Tested</td><td>Not Tested</td><td>Not Tested</td></tr><tr><td>500</td><td>Not Tested</td><td>Not Tested</td><td>Not Tested</td><td>Not Tested</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Slowest API Endpoints (Sorted by P95 Latency)</h2>
+    <table>
+      <thead><tr><th>Endpoint</th><th>Requests</th><th>Failures</th><th>Avg</th><th>P95</th><th>P99</th><th>Max</th><th>Failure %</th></tr></thead>
+      <tbody><tr><td><code>GET /expiry/summary</code></td><td>90</td><td>0</td><td>59.9 ms</td><td>300.0 ms</td><td>380.0 ms</td><td>381.4 ms</td><td>0.00%</td></tr><tr><td><code>GET /api/db/tables</code></td><td>26</td><td>0</td><td>90.4 ms</td><td>170.0 ms</td><td>350.0 ms</td><td>350.2 ms</td><td>0.00%</td></tr><tr><td><code>GET /api/workflow/status</code></td><td>110</td><td>0</td><td>83.1 ms</td><td>140.0 ms</td><td>210.0 ms</td><td>287.2 ms</td><td>0.00%</td></tr><tr><td><code>GET /health</code></td><td>67</td><td>0</td><td>58.5 ms</td><td>140.0 ms</td><td>360.0 ms</td><td>363.2 ms</td><td>0.00%</td></tr><tr><td><code>GET /api/products/[id]</code></td><td>60</td><td>0</td><td>38.6 ms</td><td>120.0 ms</td><td>150.0 ms</td><td>152.8 ms</td><td>0.00%</td></tr><tr><td><code>GET /api/products</code></td><td>169</td><td>0</td><td>36.0 ms</td><td>100.0 ms</td><td>320.0 ms</td><td>379.9 ms</td><td>0.00%</td></tr><tr><td><code>GET /api/products?search=[query]</code></td><td>67</td><td>0</td><td>47.7 ms</td><td>100.0 ms</td><td>330.0 ms</td><td>333.7 ms</td><td>0.00%</td></tr><tr><td><code>GET /api/suppliers</code></td><td>51</td><td>0</td><td>41.1 ms</td><td>100.0 ms</td><td>170.0 ms</td><td>170.9 ms</td><td>0.00%</td></tr><tr><td><code>GET /api/sales/summary</code></td><td>113</td><td>0</td><td>48.2 ms</td><td>96.0 ms</td><td>320.0 ms</td><td>329.9 ms</td><td>0.00%</td></tr><tr><td><code>GET /api/products/[id]/batches</code></td><td>60</td><td>0</td><td>38.0 ms</td><td>92.0 ms</td><td>99.0 ms</td><td>99.8 ms</td><td>0.00%</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Performance Analysis, Bottlenecks &amp; Recommendations</h2>
+    <h3>Analysis</h3><ul><li>Executed 2 actual load test run(s). Largest tested load: 25 concurrent users handled 1684 requests (163.86 req/s) with 0.00% failures.</li><li>Measured end-to-end latency at 25 users: avg=43.5ms, P50=32.0ms, P90=85.0ms, P95=110.0ms, P99=300.0ms.</li><li>Scaling from 10 to 25 users changed throughput from 83.62 to 163.86 req/s and P95 latency from 32.0ms to 110.0ms.</li></ul>
+    <h3>Identified Bottlenecks</h3><ul><li>Highest latency endpoint observed was GET /expiry/summary (P95=300.0ms, Max=381.4ms); no severe errors observed under tested load.</li></ul>
+    <h3>Recommendations</h3><ul><li>Re-run scalability steps sequentially (25 -&gt; 50 -&gt; 100 -&gt; 250 users) against staging/off-peak hours before high concurrency stress.</li><li>Keep read-heavy dashboard queries cached client-side and index high-traffic filter columns in Turso/SQLite where P95 &gt; 500ms.</li><li>Unavailable infrastructure note: Remote Render container CPU &amp; memory cannot be scraped externally under zero-modification policy; review Render service metrics directly in the Render Dashboard alongside these Locust/Prometheus results.</li></ul>
+    <div class="note">
+      <strong>Unavailable Metrics (Zero Application Modification Policy):</strong> Render backend container CPU and memory metrics are unavailable externally without instrumenting the application or Render container; therefore they are intentionally excluded rather than fabricated.
+    </div>
+  </div>
+</body>
+</html>

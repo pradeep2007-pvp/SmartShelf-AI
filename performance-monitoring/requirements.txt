@@ -1,0 +1,4 @@
+locust>=2.32.0,<3.0.0
+prometheus-client>=0.21.0,<1.0.0
+fpdf2>=2.8.0,<3.0.0
+requests>=2.32.0,<3.0.0
